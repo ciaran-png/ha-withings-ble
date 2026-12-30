@@ -1,0 +1,382 @@
+"""When to visit a device, and what came of it."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime
+from hashlib import sha256
+import logging
+import time
+from typing import Any
+
+from homeassistant.components import bluetooth
+from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+
+from . import history
+from .beacon import Beacon
+from .const import CONF_KEY, CONF_MODEL, DOMAIN, NAMES
+from .digest import Totals, day_of
+from .listen import Listener
+from .memory import Memory
+from .protocol import Key, Kind
+from .session import DeviceError, KeyRefusedError, NeedsPairingError, OtherDeviceError
+from .visit import PAUSE, async_visit
+
+_LOGGER = logging.getLogger(__name__)
+
+HOUR = 3600
+DAY = 24 * HOUR
+# The pause after a visit that ended early doubles each time, up to this.
+LONGEST_PAUSE = 4 * HOUR
+# After this many refusals in a row, the owner is asked for a new key.
+REFUSALS = 2
+
+# A watch that asks for a sync is left to its phone for this long.
+PHONE_FIRST = 10 * 60
+# It is not visited at night, unless it was not read for this long: it may be
+# out of range all day.
+MORNING, EVENING = 7, 23
+UNREAD = 12 * HOUR
+# dBm. A weaker signal is not worth a try.
+WEAKEST = -85
+# A watch may say nothing for minutes, and still be here.
+NEARBY = 15 * 60
+# If it was not read for this long, something is wrong.
+OVERDUE = 3 * DAY
+# How often to ask the adapters to look closer for a watch, and for how long
+LOOK, LOOK_FOR = HOUR, 30
+
+# A cuff that was silent for this long has slept.
+ASLEEP = 60
+# If this many visits in a row found more readings than before, they may be in
+# the way of the Withings app. Then one is left out.
+GROWING = 3
+
+ISSUES = ("needs_pairing", "new_key", "not_read")
+
+type WithingsConfigEntry = ConfigEntry[WithingsCoordinator]
+
+
+def device_id(mac: str) -> str:
+    """Return what tells a device from others without giving its address away."""
+    return sha256(mac.encode()).hexdigest()[:16]
+
+
+@callback
+def async_entry_of(hass: HomeAssistant, beacon: Beacon) -> ConfigEntry | None:
+    """Return the entry of a device that was heard, if it is set up."""
+    for entry in hass.config_entries.async_entries(DOMAIN, include_ignore=False):
+        key = Key.parse(entry.data[CONF_KEY])
+        if (
+            key
+            and entry.data[CONF_MODEL] == beacon.kind
+            and beacon.fits(key, entry.unique_id)
+        ):
+            return entry
+    return None
+
+
+def storage(hass: HomeAssistant, mac: str) -> Store[dict[str, Any]]:
+    """Return where the memory of a device is kept."""
+    return Store(hass, 1, f"{DOMAIN}.{device_id(mac)}", private=True)
+
+
+class WithingsCoordinator(DataUpdateCoordinator[Memory]):
+    """Visits one device when it is heard."""
+
+    config_entry: WithingsConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: WithingsConfigEntry) -> None:
+        """Take what the setup found out about the device."""
+        super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title)
+        self.data = Memory()
+        self.kind = Kind(entry.data[CONF_MODEL])
+        self.mac = str(entry.unique_id)
+        # Whether a watch was heard in the last minutes
+        self.nearby = False
+        # For the diagnostics
+        self.visits = 0
+        self.error: DeviceError | None = None
+
+        key = Key.parse(entry.data[CONF_KEY])
+        assert key
+        self._key = key
+        self._storage = storage(hass, self.mac)
+        self._listener: Listener | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._paused = False
+        self._failures = 0
+        # The last that was heard of the device
+        self._heard: BluetoothServiceInfoBleak | None = None
+        # Addresses of other devices, and until when they are left alone
+        self._others: dict[str, float] = {}
+        # Since when a watch asks for a sync
+        self._asking: float | None = None
+        # When another watch was heard that has another key
+        self._stranger = 0.0
+        self._looked = 0.0
+        self._shown: tuple[Any, ...] = ()
+        # Whether a cuff has woken up since it was visited
+        self._woken = False
+
+    # Life of an entry
+
+    async def async_load(self) -> None:
+        """Go on where the last run of Home Assistant stopped, or the setup."""
+        self.data = Memory.load(await self._storage.async_load())
+
+    @callback
+    def async_listen(self) -> None:
+        """Wait for the device to be heard."""
+        self._async_take_over()
+        if self.data.refusals >= REFUSALS:
+            self.config_entry.async_start_reauth(self.hass)
+        self._listener = Listener(self.hass, self.kind, self._async_heard)
+        if self.kind is Kind.WATCH:
+            self.config_entry.async_on_unload(
+                async_track_time_change(
+                    self.hass, self._async_tick, minute=range(0, 60, 5), second=0
+                )
+            )
+
+    async def async_stop(self) -> None:
+        """End a visit that is going on, and keep what it brought."""
+        if self._listener:
+            self._listener.async_stop()
+        await self._async_end_visit()
+        await self._storage.async_save(self.data.dump())
+        self._async_tell_about(None)
+
+    @asynccontextmanager
+    async def async_paused(self) -> AsyncIterator[Memory]:
+        """Leave the device to the setup. It takes one connection at a time."""
+        self._paused = True
+        try:
+            await self._async_end_visit()
+            yield self.data
+        finally:
+            self._paused = False
+
+    async def _async_update_data(self) -> Memory:
+        """Return what is known. A device is read when it is heard, not on demand."""
+        return self.data
+
+    # What the entities show
+
+    @property
+    def unread(self) -> float:
+        """Return for how many seconds the device was not read."""
+        last = self.data.last_read or self.config_entry.created_at.timestamp()
+        return time.time() - last
+
+    @property
+    def overdue(self) -> bool:
+        """Return whether the last values of a watch say nothing about now."""
+        return self.kind is Kind.WATCH and self.unread > OVERDUE
+
+    @property
+    def today(self) -> Totals:
+        """Return what a watch has counted today, as far as it was read."""
+        return self.data.today(time.time(), dt_util.get_default_time_zone())
+
+    async def async_read_now(self) -> None:
+        """Visit a watch at once. Return when that is done."""
+        if self._visiting or self._paused:
+            raise self._error("read_in_progress")
+        if self.data.refusals >= REFUSALS:
+            raise self._error("wrong_key")
+        if not self.nearby or self._heard is None:
+            raise self._error("not_nearby")
+        task = self._async_start(self._heard)
+        await asyncio.wait({task})
+        if self.error:
+            raise self._error(self.error.reason) from self.error
+
+    # Listening
+
+    @callback
+    def _async_heard(
+        self, info: BluetoothServiceInfoBleak, beacon: Beacon, live: bool
+    ) -> None:
+        """Visit the device if this is it and a visit is due. Runs for each packet."""
+        now = time.time()
+        if not live or now < self._others.get(info.address, 0):
+            return
+        if not beacon.fits(self._key, self.mac):
+            if beacon.ready and not async_entry_of(self.hass, beacon):
+                self._stranger = now
+            return
+        silent = self._heard is None or info.time - self._heard.time > ASLEEP
+        self._heard = info
+        if self.kind is Kind.CUFF:
+            if silent:
+                self._woken = self.data.growing < GROWING
+                self.data.growing %= GROWING
+        else:
+            self._asking = (self._asking or now) if beacon.wants_sync else None
+            self._async_set_nearby(True)
+        if (
+            self._due
+            and not (self._visiting or self._paused)
+            and self.data.refusals < REFUSALS
+            and (self.kind is Kind.CUFF or info.rssi >= WEAKEST)
+        ):
+            self._async_start(info)
+
+    @property
+    def _due(self) -> bool:
+        now = time.time()
+        # A longer wait than there is means that a clock was wrong.
+        if 0 < self.data.next_visit - now <= LONGEST_PAUSE:
+            return False
+        if self.kind is Kind.CUFF:
+            return self._woken
+        if self._asking and now - self._asking < PHONE_FIRST:
+            return False
+        hour = datetime.fromtimestamp(now, dt_util.get_default_time_zone()).hour
+        return MORNING <= hour < EVENING or now - (self.data.last_read or 0) > UNREAD
+
+    @callback
+    def _async_tick(self, _now: datetime) -> None:
+        """See what has changed only because time has passed."""
+        if self._heard and time.monotonic() - self._heard.time > NEARBY:
+            self._async_set_nearby(False)
+        self._async_tell()
+        now = time.time()
+        if self._due and not self.nearby and now - self._looked >= LOOK:
+            # Most of the time the adapters only listen. A watch may say who it
+            # is only if it is asked.
+            self._looked = now
+            self.config_entry.async_create_background_task(
+                self.hass,
+                bluetooth.async_request_active_scan(self.hass, LOOK_FOR),
+                f"{DOMAIN} active scan",
+            )
+        shown = (self.overdue, day_of(now, dt_util.get_default_time_zone()))
+        if shown != self._shown:
+            self._shown = shown
+            self.async_update_listeners()
+
+    @callback
+    def _async_set_nearby(self, nearby: bool) -> None:
+        if nearby != self.nearby:
+            self.nearby = nearby
+            self.async_update_listeners()
+
+    # Visiting
+
+    @property
+    def _visiting(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    async def _async_end_visit(self) -> None:
+        if self._task and not self._task.done():
+            self._task.cancel()
+            await asyncio.wait({self._task})
+            # It was not the device that ended it.
+            self.data.next_visit = 0
+
+    @callback
+    def _async_start(self, info: BluetoothServiceInfoBleak) -> asyncio.Task[None]:
+        self.error = None
+        self._woken = False
+        # If this visit brings Home Assistant down, the next start knows of it.
+        self._storage.async_delay_save(self.data.dump, 1)
+        self._task = self.config_entry.async_create_background_task(
+            self.hass, self._async_visit(info), f"{DOMAIN} visit", eager_start=False
+        )
+        return self._task
+
+    async def _async_visit(self, info: BluetoothServiceInfoBleak) -> None:
+        """Visit the device once, and see what follows from it."""
+        self.visits += 1
+        data = self.data
+        visit = await async_visit(info.device, self.kind, self._key, data, self.mac)
+        self.error = visit.error
+        if isinstance(visit.error, OtherDeviceError):
+            # It only looked like the right one.
+            self._others[info.address] = time.time() + DAY
+            data.next_visit = 0
+            return
+        self._failures = 0 if visit.progress else self._failures + 1
+        if isinstance(visit.error, KeyRefusedError):
+            data.refusals += 1
+            data.next_visit = time.time() + HOUR
+            if data.refusals >= REFUSALS:
+                self.config_entry.async_start_reauth(self.hass)
+        elif self._failures and self.kind is Kind.WATCH:
+            pause = PAUSE[self.kind] * 2 ** (self._failures - 1)
+            data.next_visit = time.time() + min(pause, LONGEST_PAUSE)
+        self._async_take_over()
+
+    @callback
+    def _async_take_over(self) -> None:
+        """Write down what is new, and show it."""
+        zone = dt_util.get_default_time_zone()
+        device = self.async_register()
+        title = device.name_by_user or self.config_entry.title
+        history.async_write(self.hass, device_id(self.mac), title, self.data, zone)
+        self.data.take_night(zone)
+        self.data.drop_old()
+        self._storage.async_delay_save(self.data.dump, 1)
+        self._async_tell()
+        self.async_set_updated_data(self.data)
+
+    # What the owner is told
+
+    @callback
+    def async_register(self) -> dr.DeviceEntry:
+        """Describe the device, with the firmware it has now."""
+        return dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.config_entry.entry_id,
+            identifiers={(DOMAIN, self.mac)},
+            name=self.config_entry.title,
+            manufacturer="Withings",
+            model=NAMES[self.kind],
+            sw_version=self.data.firmware,
+        )
+
+    @callback
+    def _async_tell(self) -> None:
+        """Point out what the owner has to look after, and only as long as needed."""
+        if isinstance(self.error, NeedsPairingError) and self._failures > 1:
+            self._async_tell_about("needs_pairing")
+        elif self.kind is Kind.CUFF:
+            # It is only heard when it is used, so silence says nothing.
+            self._async_tell_about(None)
+        elif self.unread > DAY and time.time() - self._stranger < HOUR:
+            self._async_tell_about("new_key")
+        else:
+            self._async_tell_about("not_read" if self.overdue else None)
+
+    @callback
+    def _async_tell_about(self, issue: str | None) -> None:
+        for key in ISSUES:
+            issue_id = f"{key}_{self.config_entry.entry_id}"
+            if key != issue:
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+                continue
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=key,
+                translation_placeholders={"name": self.config_entry.title},
+            )
+
+    def _error(self, key: str) -> HomeAssistantError:
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key=key,
+            translation_placeholders={"name": self.config_entry.title},
+        )

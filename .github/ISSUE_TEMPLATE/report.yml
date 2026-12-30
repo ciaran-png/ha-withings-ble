@@ -1,0 +1,89 @@
+name: Report
+description: Say how it goes with your watch or cuff, whether it works or not.
+title: "Report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Reports are how this project finds out what works.
+
+        **Do not post the key of your device.** Nobody needs your measurements here either, or any Bluetooth address.
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options:
+        - ScanWatch 2
+        - BPM Connect
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware of the device
+      description: As shown on the device page in Home Assistant, or in the Withings app.
+    validations:
+      required: false
+  - type: dropdown
+    id: bluetooth
+    attributes:
+      label: How Bluetooth reaches Home Assistant
+      options:
+        - ESPHome Bluetooth proxy
+        - Bluetooth adapter in the Home Assistant machine
+        - Another kind of proxy
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: Did the setup find the device, and did the device accept the key?
+      options:
+        - "Yes"
+        - No, the device was not heard
+        - No, the key was not accepted
+        - No, something else (please say what, below)
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: Does the Withings app still get everything from the device?
+      options:
+        - Yes, by itself
+        - Yes, after I did something (please say what, below)
+        - "No"
+        - Not checked yet
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What works, and what does not
+      description: What you expected, and what happened instead. If a value is wrong, say in which way. The number itself is not needed.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Home Assistant and this integration. For an ESPHome proxy, also ESPHome and the kind of board.
+      placeholder: "Home Assistant 2026.12.3, Withings BLE 0.1.0, ESPHome 2026.12.0 on an ESP32"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Lines of the Home Assistant log that mention withings_ble, if there are any. Take out Bluetooth addresses.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: On the device page, choose Download diagnostics and drag the file here. It contains no key, no address and no measurements.
+    validations:
+      required: false

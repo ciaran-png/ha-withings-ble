@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv*/
+venv/
+
+# Test and lint caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# macOS
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+
+# Keys, backups of phones, captures and logs: they belong to somebody
+*.key
+withings-key*
+.local-*
+Backup/
+*.realm
+*.sqlite*
+*.db
+*.log
+captures/
+*.jsonl
+*.pcap*
+*.pklg
+*.btsnoop

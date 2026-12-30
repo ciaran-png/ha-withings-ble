@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>A plain watch with a pulse on its face</title>
+  <!-- The strap -->
+  <path fill="#1f5c66" d="M160 150 180 28a20 20 0 0 1 20-16h112a20 20 0 0 1 20 16l20 122zM160 362l20 122a20 20 0 0 0 20 16h112a20 20 0 0 0 20-16l20-122z"/>
+  <!-- The crown -->
+  <rect fill="#5d98a0" x="414" y="232" width="34" height="48" rx="12"/>
+  <!-- The case and the face -->
+  <circle fill="#8fc1c7" cx="256" cy="256" r="172"/>
+  <circle fill="#f7fbfb" cx="256" cy="256" r="140"/>
+  <!-- Twelve, three, six and nine -->
+  <path fill="none" stroke="#8fc1c7" stroke-width="12" stroke-linecap="round" d="M256 136v16M376 256h-16M256 376v-16M136 256h16"/>
+  <!-- The pulse -->
+  <path fill="none" stroke="#1f5c66" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" d="M178 262h36l20-52 34 100 26-66 12 18h28"/>
+</svg>

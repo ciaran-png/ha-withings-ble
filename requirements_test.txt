@@ -1,0 +1,15 @@
+# Test and lint environment for the current Home Assistant release:
+#   pip install -r requirements_test.txt
+# requirements_test_min.txt is the same for the oldest supported release.
+#
+# To move to a newer release, change the version of pytest-homeassistant, set
+# bleak and dbus-fast to the pins in homeassistant/components/bluetooth/manifest.json
+# of that release, and name the release in .github/workflows/ci.yml and README.md.
+pytest-homeassistant[bluetooth]==2026.12.3
+pytest-cov==7.1.0
+# Keep equal to the pin in requirements_test_min.txt.
+ruff==0.17.8
+
+# What the "bluetooth" integration needs and the extra leaves open
+bleak==3.0.2
+dbus-fast==5.2.0

@@ -1,0 +1,193 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "What do you want to add?",
+        "menu_options": {
+          "watch": "A ScanWatch 2",
+          "cuff": "A BPM Connect blood pressure cuff"
+        }
+      },
+      "key": {
+        "title": "The key",
+        "description": "The Withings app and your {name} agreed on a key when you set the device up. Home Assistant needs it once to read the device. [This page]({key_url}) shows how to find it on your own phone.\n\nThe key stays in Home Assistant.",
+        "data": {
+          "key": "Key"
+        },
+        "data_description": {
+          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. Treat it like a password."
+        }
+      },
+      "reauth_confirm": {
+        "title": "New key needed",
+        "description": "{name} no longer accepts its key. This happens after a device was removed from the Withings app and added again. [Find the new key]({key_url}) and enter it here.",
+        "data": {
+          "key": "Key"
+        },
+        "data_description": {
+          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. Treat it like a password."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the key",
+        "description": "Use this after you removed {name} from the Withings app and added it again. It has a new key since then. [Find the new key]({key_url}) and enter it here. Your entities and their history stay as they are.",
+        "data": {
+          "key": "Key"
+        },
+        "data_description": {
+          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. Treat it like a password."
+        }
+      },
+      "wait_watch": {
+        "title": "Bring the watch close",
+        "description": "1. Keep the watch within about 10 feet of a Bluetooth adapter or proxy.\n2. Turn Bluetooth off on the phone for now. The watch talks to one device at a time.\n3. Press the button of the watch once, then submit this form."
+      },
+      "wait_cuff": {
+        "title": "Take a reading",
+        "description": "A cuff sleeps until you take a reading, so Home Assistant waits for one.\n\n1. Turn Bluetooth off on the phone, so that the Withings app does not take the reading first.\n2. Put the cuff on, near a Bluetooth adapter or proxy.\n3. Submit this form, then take a reading.\n\n**Nobody has tried this with a real cuff yet, so it may not work.** A cuff that sends its readings over Wi-Fi may not be heard at all."
+      }
+    },
+    "progress": {
+      "checking_watch": "Looking for the watch, then reading the last 24 hours. This can take up to 5 minutes. Keep the watch close.",
+      "checking_cuff": "Take a reading now, and leave the cuff where it is until this page changes. Home Assistant waits for up to 3 minutes."
+    },
+    "error": {
+      "invalid_key": "A key has 32 characters and no spaces.",
+      "wrong_key": "A device of this kind was heard, but this is not its key. Check the key. If the device was removed from the Withings app and added again, it has a new one.",
+      "other_device": "Another device answered. Enter the key of {name}.",
+      "not_heard": "Home Assistant did not hear the device. Bring it closer to a Bluetooth adapter or proxy, turn Bluetooth off on the phone, and try again.",
+      "not_reached": "Home Assistant heard the device, but could not talk to it. Bring it closer, turn Bluetooth off on the phone, and try again.",
+      "needs_pairing": "The device only talks to a phone that is paired with it. Update it in the Withings app, and try again.",
+      "setup_mode": "The device is waiting to be set up. Set it up in the Withings app first. With a cuff, take a reading instead of pressing its button."
+    },
+    "create_entry": {
+      "default": "The key works. From now on, Home Assistant reads a watch about once an hour, and a cuff when it wakes up for a reading."
+    },
+    "abort": {
+      "already_configured": "This device is already set up. If you entered a new key, Home Assistant uses it from now on.",
+      "already_in_progress": "This device is already being set up.",
+      "no_bluetooth": "Home Assistant has no Bluetooth adapter or proxy that can connect to devices. An ESPHome proxy needs `active: true`.",
+      "not_supported": "This integration does not read this device.",
+      "reauth_successful": "The new key works.",
+      "reconfigure_successful": "The new key works."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "nearby": {
+        "name": "Nearby",
+        "state": {
+          "off": "Not heard",
+          "on": "In range"
+        }
+      }
+    },
+    "button": {
+      "read_now": {
+        "name": "Read now"
+      }
+    },
+    "sensor": {
+      "active_calories_today": {
+        "name": "Active calories today"
+      },
+      "awake": {
+        "name": "Awake"
+      },
+      "blood_oxygen": {
+        "name": "Blood oxygen"
+      },
+      "body_temperature": {
+        "name": "Body temperature"
+      },
+      "deep_sleep": {
+        "name": "Deep sleep"
+      },
+      "diastolic_blood_pressure": {
+        "name": "Diastolic blood pressure"
+      },
+      "distance_today": {
+        "name": "Distance today"
+      },
+      "heart_rate": {
+        "name": "Heart rate"
+      },
+      "heart_rate_variability": {
+        "name": "Heart rate variability"
+      },
+      "last_measurement": {
+        "name": "Last measurement"
+      },
+      "last_read": {
+        "name": "Last read"
+      },
+      "light_sleep": {
+        "name": "Light sleep"
+      },
+      "newest_measurement": {
+        "name": "Newest measurement"
+      },
+      "pulse": {
+        "name": "Pulse"
+      },
+      "rem_sleep": {
+        "name": "REM sleep"
+      },
+      "respiratory_rate": {
+        "name": "Respiratory rate"
+      },
+      "sleep_end": {
+        "name": "Sleep end"
+      },
+      "sleep_start": {
+        "name": "Sleep start"
+      },
+      "steps_today": {
+        "name": "Steps today"
+      },
+      "systolic_blood_pressure": {
+        "name": "Systolic blood pressure"
+      },
+      "time_asleep": {
+        "name": "Time asleep"
+      }
+    }
+  },
+  "exceptions": {
+    "needs_pairing": {
+      "message": "{name} only talks to a phone that is paired with it."
+    },
+    "not_nearby": {
+      "message": "{name} was not heard in the last 15 minutes. Bring it closer to a Bluetooth adapter or proxy and try again."
+    },
+    "not_reached": {
+      "message": "{name} could not be read. Bring it closer to a Bluetooth adapter or proxy, turn Bluetooth off on the phone, and try again."
+    },
+    "other_device": {
+      "message": "Another device answered in place of {name}. Try again in a few minutes."
+    },
+    "read_in_progress": {
+      "message": "{name} is being read right now."
+    },
+    "setup_mode": {
+      "message": "{name} is waiting to be set up in the Withings app."
+    },
+    "wrong_key": {
+      "message": "{name} does not accept its key any more."
+    }
+  },
+  "issues": {
+    "needs_pairing": {
+      "title": "{name} asks to be paired",
+      "description": "The device only talks to a phone that is paired with it, so Home Assistant cannot read it. An update of its firmware may have changed that.\n\nLook for an update of the device in the Withings app, and for an update of this integration."
+    },
+    "new_key": {
+      "title": "{name} may have a new key",
+      "description": "Home Assistant hears a watch of the same model with another key, and has not read {name} for a day.\n\nIf you removed the watch from the Withings app and added it again, it has a new key. Open the integration and choose **Reconfigure** in the menu of {name}.\n\nIf the other watch belongs to somebody else, ignore this message."
+    },
+    "not_read": {
+      "title": "{name} was not read for 3 days",
+      "description": "Keep the watch near a Bluetooth adapter or proxy for some minutes, and turn Bluetooth off on the phone for that time. Then press **Read now** on the page of the device.\n\nIf you removed the watch from the Withings app and added it again, it has a new key. Open the integration and choose **Reconfigure** in the menu of {name}."
+    }
+  }
+}

@@ -1,0 +1,388 @@
+"""What is kept between visits, and what it adds up to."""
+
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from custom_components.withings_ble.digest import days, nights, noon, totals
+from custom_components.withings_ble.memory import (
+    EARLIEST,
+    FARTHEST,
+    FIRST,
+    KEEP,
+    LONG_OVERLAP,
+    OVERLAP,
+    Memory,
+)
+from custom_components.withings_ble.protocol import MOVEMENT, Objects, Window
+from homeassistant.helpers.json import json_bytes
+from homeassistant.util.json import json_loads
+
+from .helpers import DAY, HOUR, MINUTE, ZONE
+from .simulated_devices import Record, Taken, group, heart_rate, moved, slept
+from .test_protocol import BY_ID, objects
+
+LIGHT, DEEP, REM = 1, 2, 3
+NEVER = 10**10
+T0 = 1_700_000_000
+# In the afternoon, on the hour
+NOW = int(datetime(2026, 3, 5, 15, tzinfo=ZONE).timestamp())
+
+
+def at(day: int, hour: float, month: int = 3) -> int:
+    """Return a time of 2026 in California."""
+    return int(datetime(2026, month, day, tzinfo=ZONE).timestamp() + hour * HOUR)
+
+
+def flat(*records: Record) -> Objects:
+    """Return what a watch sends for these records."""
+    return [each for _, found in records for each in found]
+
+
+# Days and nights
+
+
+def test_a_night() -> None:
+    night = [Window(*each) for each in BY_ID["night-invented"]["means"]]
+    found = nights(night, 0, NEVER, ZoneInfo("UTC"))
+    assert found == {
+        date(2023, 11, 15): {
+            "sleep_start": 1700000600,
+            "sleep_end": 1700008160,
+            "time_asleep": round((4560 + 780 + 1980) / HOUR, 2),
+            "awake": round(240 / HOUR, 2),
+            "light_sleep": round(4560 / HOUR, 2),
+            "deep_sleep": round(780 / HOUR, 2),
+            "rem_sleep": round(1980 / HOUR, 2),
+        }
+    }
+
+
+def test_a_night_has_to_be_known_as_a_whole() -> None:
+    night = [Window(at(5, 1), 4 * HOUR, level=LIGHT)]
+    start, end = at(5, 1), at(5, 5)
+    known = 45 * MINUTE
+    assert nights(night, start - known, end + known, ZONE)
+    assert not nights(night, start - known + 1, end + known, ZONE)
+    assert not nights(night, start - known, end + known - 1, ZONE)
+
+
+def test_a_sleep_with_breaks() -> None:
+    first = Window(at(5, 0), 2 * HOUR, level=LIGHT)
+    second = Window(at(5, 2.75), 2 * HOUR, level=REM)
+    found = nights([second, first], 0, NEVER, ZONE)[date(2026, 3, 5)]
+    assert (found["time_asleep"], found["awake"]) == (4, 0.75)
+    # A minute longer, and these are two. The longer one counts.
+    third = Window(at(5, 5.5), 3 * HOUR, level=DEEP)
+    found = nights([first, second, third], 0, NEVER, ZONE)[date(2026, 3, 5)]
+    assert found["sleep_start"] == first.start
+    found = nights([first, third], 0, NEVER, ZONE)[date(2026, 3, 5)]
+    assert (found["time_asleep"], found["sleep_start"]) == (3, third.start)
+
+
+def test_a_nap_counts_only_if_it_was_long_enough() -> None:
+    def nap(minutes: int) -> dict[date, dict[str, float]]:
+        return nights([Window(at(5, 14), minutes * MINUTE, level=1)], 0, NEVER, ZONE)
+
+    assert nap(30)
+    assert not nap(29)
+    assert not nights([], 0, NEVER, ZONE)
+
+
+def test_a_night_belongs_to_the_day_of_waking_up() -> None:
+    night = [Window(at(4, 22), 3 * HOUR, level=LIGHT)]
+    assert list(nights(night, 0, NEVER, ZONE)) == [date(2026, 3, 5)]
+
+
+def test_totals() -> None:
+    assert totals(
+        [
+            Window(at(5, 9), 60, 94, 0.0718, 2.45),
+            Window(at(5, 10), 60, 6, 0.0042, 0.15, level=0),
+            # A watch does not count the steps in the sleep either.
+            Window(at(5, 3), 60, 50, 1, 1, level=LIGHT),
+        ]
+    ) == {"steps": 100, "distance": 0.076, "active_calories": 2.6}
+    assert totals([]) == {"steps": 0, "distance": 0, "active_calories": 0}
+
+
+@pytest.mark.parametrize(
+    ("month", "day", "hours"),
+    [(3, 5, 24), (3, 8, 23), (11, 1, 25)],
+    ids=["ordinary", "spring", "fall"],
+)
+def test_a_day_is_known_from_midnight_to_midnight(
+    month: int, day: int, hours: int
+) -> None:
+    start = at(day, 0, month)
+    end = start + hours * HOUR
+    windows = [Window(start, 60, 10), Window(end - 60, 60, 5), Window(end, 60, 1)]
+    this = date(2026, month, day)
+    assert days(windows, start, end, ZONE)[this]["steps"] == 15
+    assert this not in days(windows, start + 1, end, ZONE)
+    assert this not in days(windows, start, end - 1, ZONE)
+    assert datetime.fromtimestamp(noon(this, ZONE), ZONE).hour == 12
+
+
+def test_noon_is_a_full_hour_everywhere() -> None:
+    """The statistics only take full hours."""
+    for name in ("Asia/Kolkata", "Asia/Kathmandu", "Pacific/Chatham", "UTC"):
+        zone = ZoneInfo(name)
+        hour = noon(date(2026, 3, 5), zone)
+        assert hour % HOUR == 0
+        assert datetime.fromtimestamp(hour, zone).date() == date(2026, 3, 5)
+
+
+# From when on to ask
+
+
+def test_where_a_question_starts() -> None:
+    memory = Memory()
+
+    def start(mark: float | None, now: int = NOW, *, look_back: bool = False) -> int:
+        memory.marks = {} if mark is None else {"heart_rate": int(mark)}
+        return memory.start("heart_rate", now, look_back=look_back)
+
+    assert start(None) == NOW - FIRST
+    assert start(None, NOW + 59 * MINUTE) == NOW - FIRST
+    assert start(NOW) == NOW - OVERLAP
+    assert start(NOW - 1) == NOW - OVERLAP - HOUR
+    assert start(NOW - 10 * DAY) == NOW - 10 * DAY - OVERLAP
+    assert start(NOW - 40 * DAY) == NOW - FARTHEST
+    assert start(NOW, look_back=True) == NOW - LONG_OVERLAP
+    assert start(NOW - 3 * DAY, look_back=True) == NOW - 3 * DAY - OVERLAP
+    # The clock of Home Assistant was ahead the last time.
+    assert start(NOW + 30 * DAY) == NOW
+
+
+def test_a_long_look_back_once_a_day() -> None:
+    memory = Memory()
+    assert not memory.looks_back(at(5, 11.9), ZONE)
+    assert memory.looks_back(at(5, 12), ZONE)
+    memory.looked_back = "2026-03-05"
+    assert not memory.looks_back(at(5, 23), ZONE)
+    assert not memory.looks_back(at(6, 8), ZONE)
+    assert memory.looks_back(at(6, 13), ZONE)
+
+
+# Taking records
+
+
+def test_a_list_that_ended() -> None:
+    memory = Memory()
+    records = flat(heart_rate(NOW - 90 * MINUTE, 60), heart_rate(NOW - MINUTE, 70))
+    memory.add_records("heart_rate", records, NOW - FIRST, NOW, ended=True)
+    assert memory.values == {"heart_rate": {NOW - 5400: 60, NOW - 60: 70}}
+    assert memory.latest == {"heart_rate": (NOW - 60, 70)}
+    assert memory.marks == {"heart_rate": NOW - 60}
+    # An older one that comes late does not become the latest.
+    memory.add_records(
+        "heart_rate",
+        flat(heart_rate(NOW - 2 * HOUR, 50)),
+        NOW - FIRST,
+        NOW,
+        ended=True,
+    )
+    assert memory.latest == {"heart_rate": (NOW - 60, 70)}
+    assert memory.marks == {"heart_rate": NOW - 60}
+
+
+def test_a_list_that_broke_off_is_asked_for_again() -> None:
+    memory = Memory()
+    records = flat(*(heart_rate(NOW - i * 20 * MINUTE, 60) for i in range(12, 0, -1)))
+    for visit in (1, 2):
+        memory.add_records("heart_rate", records, NOW - FIRST, NOW, ended=False)
+        # Its last hour may lack something, and is left out.
+        assert max(memory.values["heart_rate"]) == NOW - HOUR - 20 * MINUTE
+        if visit == 1:
+            assert memory.cut == ["heart_rate"]
+            assert memory.marks == {}
+    # The second time in a row, the next visit goes on from there.
+    assert memory.cut == []
+    assert memory.marks == {"heart_rate": NOW - HOUR - 20 * MINUTE}
+    memory.add_records("heart_rate", [], NOW - FIRST, NOW, ended=False)
+    assert memory.cut == ["heart_rate"]
+    memory.add_records("heart_rate", records, NOW - FIRST, NOW, ended=True)
+    assert memory.cut == []
+    assert memory.marks == {"heart_rate": NOW - 20 * MINUTE}
+
+
+def test_nothing_new() -> None:
+    memory = Memory(marks={"heart_rate": NOW - DAY})
+    memory.add_records("heart_rate", [], NOW - DAY, NOW, ended=True)
+    memory.add_records(MOVEMENT, [], NOW - DAY, NOW, ended=True)
+    assert memory.values == {}
+    assert memory.marks == {"heart_rate": NOW - DAY}
+    assert memory.today(NOW, ZONE) == {}
+
+
+def test_times_that_make_no_sense() -> None:
+    memory = Memory()
+    records = flat(
+        *(
+            heart_rate(time, 60)
+            for time in (1, EARLIEST - 1, EARLIEST, NOW + 600, NOW + 601)
+        )
+    )
+    memory.add_records("heart_rate", records, NOW - FIRST, NOW, ended=True)
+    assert memory.values == {"heart_rate": {EARLIEST: 60, NOW + 600: 60}}
+    assert memory.ignored == 3
+
+
+def test_a_window_that_was_still_running_is_replaced() -> None:
+    memory = Memory()
+    found = objects(BY_ID["second-read-of-the-same-span"])
+    cut = next(i for i, (item, _) in enumerate(found) if item == 0x0100) + 1
+    for part in (found[:cut], found[cut:]):
+        memory.add_records(MOVEMENT, part, T0 // HOUR * HOUR, T0 + 1020, ended=True)
+    assert memory.today(T0 + 1020, ZONE)["steps"] == 65
+    assert memory.until == T0 + 1020
+
+
+def test_no_minute_is_lost_and_none_counts_twice() -> None:
+    """A watch writes a minute down when it is over, and is read once an hour.
+
+    Asking from the time of the last visit on would lose some minutes.
+    """
+    memory = Memory()
+    begin = at(5, 0)
+    minutes = {begin + i * MINUTE: 10 + i % 7 for i in range(24 * 60)}
+    for now in range(begin + 30 * MINUTE + 30, begin + 25 * HOUR, HOUR):
+        start = memory.start(MOVEMENT, now, look_back=False)
+        records = (
+            moved(each, 60, steps)
+            for each, steps in minutes.items()
+            if start <= each <= now - MINUTE
+        )
+        memory.add_records(MOVEMENT, flat(*records), start, now, ended=True)
+        memory.drop_old()
+    assert len(memory.windows) == len(minutes)
+    memory.add_records(MOVEMENT, flat(moved(at(6, 0))), at(5, 22), at(6, 1), ended=True)
+    assert memory.days(ZONE)[date(2026, 3, 5)]["steps"] == sum(minutes.values())
+
+
+def test_today() -> None:
+    memory = Memory()
+    records = flat(moved(at(4, 23), HOUR, 500), moved(at(5, 9), 60, 40, 30, 2))
+    memory.add_records(MOVEMENT, records, at(4, 9), at(5, 10), ended=True)
+    assert memory.today(at(5, 10), ZONE) == {
+        "steps": 40,
+        "distance": 0.03,
+        "active_calories": 2,
+    }
+    # The next day has not been read.
+    assert memory.today(at(6, 0.1), ZONE) == {}
+
+
+def test_a_gap_is_not_taken_for_a_day_without_steps() -> None:
+    memory = Memory()
+    for day in (1, 5):
+        records = flat(moved(at(day, 1), 60, 10), moved(at(day + 1, 1), 60, 10))
+        start = at(day, 0) - HOUR
+        memory.add_records(MOVEMENT, records, start, at(day + 1, 2), ended=True)
+    assert list(memory.days(ZONE)) == [date(2026, 3, 5)]
+    assert memory.since == at(5, 0) - HOUR
+
+
+def test_the_last_night_stays() -> None:
+    memory = Memory()
+    records = flat(slept(at(5, 1), 5 * HOUR, LIGHT), moved(at(5, 8)))
+    memory.add_records(MOVEMENT, records, at(4, 12), at(5, 9), ended=True)
+    memory.take_night(ZONE)
+    assert memory.night
+    assert memory.night[0] == "2026-03-05"
+    later = at(8, 9)
+    memory.add_records(MOVEMENT, flat(moved(later - 60)), at(5, 6), later, ended=True)
+    memory.take_night(ZONE)
+    memory.drop_old()
+    memory.take_night(ZONE)
+    assert memory.nights(ZONE) == {}
+    assert memory.night[0] == "2026-03-05"
+
+
+def test_a_watch_that_is_put_down_after_the_night() -> None:
+    memory = Memory()
+    records = flat(slept(at(5, 1), 5 * HOUR, LIGHT))
+    memory.add_records(MOVEMENT, records, at(4, 12), at(5, 9), ended=True)
+    assert not memory.nights(ZONE)
+    memory.last_read = at(5, 9.7)
+    assert not memory.nights(ZONE)
+    memory.last_read = at(5, 9.75)
+    assert memory.nights(ZONE)
+
+
+def test_old_records_are_dropped() -> None:
+    memory = Memory()
+    start = NOW - 5 * DAY
+    records = flat(*(moved(each, HOUR, 1) for each in range(start, NOW, HOUR)))
+    memory.add_records(MOVEMENT, records, start, NOW, ended=True)
+    memory.add_records(
+        "heart_rate", flat(heart_rate(start, 60)), start, NOW, ended=True
+    )
+    memory.add_readings(
+        flat(*((0, group(Taken(each, 1, 120, 80, 60))) for each in (start, NOW))), NOW
+    )
+    memory.drop_old()
+    assert min(memory.windows) == memory.since == NOW - KEEP
+    assert memory.values == {}
+    assert memory.latest == {"heart_rate": (start, 60)}
+    assert list(memory.readings) == [NOW]
+
+
+# A cuff
+
+
+def test_people() -> None:
+    memory = Memory()
+    taken = [
+        Taken(NOW - 50, 7002, 139, 88, 75),
+        Taken(NOW - 40, 7001, 121, 79, 64),
+        Taken(NOW - 30, 7002, 135, 85, 70),
+        Taken(NOW - 20, 0, 118, 76, 70, guest=True),
+        Taken(NOW - 10, 0, 118, 76, 70),
+        Taken(1, 7003, 118, 76, 70),
+    ]
+    memory.add_readings(flat(*((0, group(each)) for each in taken)), NOW)
+    assert [memory.person(each) for each in memory.readings.values()] == [
+        "1",
+        "2",
+        "1",
+        "guest",
+        None,
+    ]
+    # The one with a clock that was not set
+    assert memory.ignored == 1
+    assert memory.people == [7002, 7001]
+
+
+# Storage
+
+
+def test_it_survives_a_restart() -> None:
+    memory = Memory(address="42:00:00:00:00:01", next_visit=1.5, unknown=["heart_rate"])
+    records = flat(slept(at(5, 1), 5 * HOUR, LIGHT), moved(at(5, 8), 60, 1, 1.5, 0.25))
+    memory.add_records(MOVEMENT, records, at(4, 12), at(5, 9), ended=True)
+    memory.add_records(
+        "body_temperature", flat(heart_rate(NOW, 60)), NOW - DAY, NOW, ended=False
+    )
+    memory.add_records("heart_rate", flat(heart_rate(NOW, 60)), NOW, NOW, ended=True)
+    memory.add_readings(group(Taken(NOW, 7001, 121, 79, 64)), NOW)
+    memory.take_night(ZONE)
+    stored = json_loads(json_bytes(memory.dump()))
+    assert isinstance(stored, dict)
+    assert Memory.load(stored) == memory
+    assert Memory.load(None) == Memory()
+
+
+def test_what_is_stored_does_not_change_afterward() -> None:
+    """Home Assistant writes it a moment later, in another thread."""
+    memory = Memory()
+    memory.add_records("heart_rate", flat(heart_rate(NOW, 60)), NOW, NOW, ended=True)
+    stored = memory.dump()
+    before = json_bytes(stored)
+    memory.drop_old()
+    memory.marks["heart_rate"] = 0
+    memory.latest.clear()
+    memory.people.append(1)
+    assert json_bytes(stored) == before

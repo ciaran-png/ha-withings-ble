@@ -1,0 +1,604 @@
+{
+  "about": "Messages and what they mean, each with its origin. They come from the tests and documents of the projects below, or are made up. Nothing here was recorded for this project. T0 is 1700000000.",
+  "sources": {
+    "withouthings": {"url": "https://github.com/DavidVentura/withouthings", "commit": "05688e6f954d5134f760e268e5bab0b53bb67e65", "license": "MIT", "copyright": "Copyright 2026"},
+    "protocol-study": {"url": "https://github.com/rworne/withings-ble-protocol-study", "commit": "dac47c32de5de0e755eb6d90fe292c830f5444f8", "license": "MIT", "copyright": "Copyright (c) 2026 Robert Worne"},
+    "withings-local": {"url": "https://github.com/pierosavi/withings-local", "commit": "320a7195f36bf1a5a78ebb9f2962f4e3e2650999", "license": "MIT", "copyright": "Copyright (c) 2026 pierosavi"},
+    "withings-bridge": {"url": "https://github.com/aliense44/WithingsBridge", "commit": "8038fbfc23dfd3484369b21a54b2cd3dce057706", "license": "MIT", "copyright": "Copyright (c) 2026 Mateusz \"aliense44\""}
+  },
+  "vectors": [
+    {
+      "id": "frame-incomplete",
+      "read_as": "message",
+      "hex": ["010504000e05"],
+      "means": [],
+      "source": "withouthings",
+      "where": "wpp/src/lib.rs L90-101",
+      "form": "as published"
+    },
+    {
+      "id": "frame-two-bytes",
+      "read_as": "message",
+      "hex": ["0101"],
+      "means": [],
+      "source": "withings-local",
+      "where": "tests/test_codec.py L37-43",
+      "form": "as published"
+    },
+    {
+      "id": "object-longer-than-frame",
+      "read_as": "message",
+      "hex": ["01050400050001000aff"],
+      "means": "refused",
+      "source": "withouthings",
+      "where": "wpp/src/frame.rs L326-334",
+      "form": "as published"
+    },
+    {
+      "id": "frame-version-2",
+      "read_as": "message",
+      "hex": ["0201010000"],
+      "means": "refused",
+      "source": "withings-local",
+      "where": "tests/test_codec.py L37-43",
+      "form": "as published"
+    },
+    {
+      "id": "frame-cut-inside-an-object",
+      "read_as": "message",
+      "hex": ["010101000500010009"],
+      "means": [],
+      "source": "withings-local",
+      "where": "tests/test_codec.py L37-43",
+      "form": "as published"
+    },
+    {
+      "id": "fragments-cut-at-3-and-7",
+      "read_as": "message",
+      "hex": ["01010100080004000401020304"],
+      "means": [[257, {"4": "01020304"}]],
+      "source": "withings-bridge",
+      "where": "app/src/test/java/pl/local/withingsbridge/ble/WppFrameDecoderTest.kt L9-20",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "battery-status-62",
+      "read_as": "battery",
+      "hex": ["010504000e0504000a3e020000105400000000"],
+      "means": 62,
+      "source": "withouthings",
+      "where": "wpp/src/lib.rs L50-65",
+      "form": "as published"
+    },
+    {
+      "id": "battery-percent-81",
+      "read_as": "battery",
+      "hex": ["0101050006010700020051"],
+      "means": 81,
+      "source": "withings-local",
+      "where": "tests/test_rfcomm_client.py L38-39",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "battery-percent-5",
+      "read_as": "battery",
+      "hex": ["0101050006010700020005"],
+      "means": 5,
+      "source": "withings-local",
+      "where": "tests/test_client.py L82-86",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "probe-reply",
+      "read_as": "firmware",
+      "hex": ["010101004a01010046000100020a426f647920536d6172741130303a31313a32323a33333a34343a3535103031323334353637383961626364656600000007034d46470000000a000000140000001e"],
+      "means": "20",
+      "source": "withings-local",
+      "where": "tests/test_codec.py L46-58",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-state-empty",
+      "read_as": "count",
+      "hex": ["01010f000b0115000700000000000001"],
+      "means": 0,
+      "source": "withings-local",
+      "where": "tests/test_client.py L74-76",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "error-auth",
+      "read_as": "error",
+      "hex": ["010100000a011000060128fffffffa"],
+      "means": [296, -6],
+      "source": "protocol-study",
+      "where": "docs/COMMAND_REFERENCE.md L261",
+      "form": "as published"
+    },
+    {
+      "id": "error-not-authenticated",
+      "read_as": "error",
+      "hex": ["010100000a011000060128fffffffb"],
+      "means": [296, -5],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L3373-3398",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "error-unknown",
+      "read_as": "error",
+      "hex": ["010100000a0110000609c1fffffffd"],
+      "means": [2497, -3],
+      "source": "protocol-study",
+      "where": "docs/COMMAND_REFERENCE.md L314",
+      "form": "as published"
+    },
+    {
+      "id": "error-busy",
+      "read_as": "error",
+      "hex": ["010100000a011000060978fffffffe"],
+      "means": [2424, -2],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L2725-2740",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "query-spo2",
+      "read_as": "sent",
+      "hex": ["01097800120506000600000fa000000515000400000008"],
+      "means": ["WATCH", "blood_oxygen", 4000],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L1869-1892, checked by the tests at L2554-2589 and L2592-2628",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "query-activity",
+      "read_as": "sent",
+      "hex": ["010506000f0506000600000fa000000961000103"],
+      "means": ["WATCH", "movement", 4000],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L1869-1892, checked by the tests at L2554-2589 and L2592-2628",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "query-body",
+      "read_as": "sent",
+      "hex": ["010928000a0506000600000fa00000"],
+      "means": ["WATCH", "heart_rate", 4000],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L1869-1892, checked by the tests at L2554-2589 and L2592-2628",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "stored-get-state",
+      "read_as": "sent",
+      "hex": ["01010f0006011400020000"],
+      "means": ["CUFF", "count"],
+      "source": "protocol-study",
+      "where": "docs/COMMAND_REFERENCE.md L20; the same bytes in withings-local tests/test_codec.py L71-74",
+      "form": "as published"
+    },
+    {
+      "id": "stored-get-all",
+      "read_as": "sent",
+      "hex": ["01010f0006011400020100"],
+      "means": ["CUFF", "readings"],
+      "source": "protocol-study",
+      "where": "docs/COMMAND_REFERENCE.md L21",
+      "form": "as published"
+    },
+    {
+      "id": "probe-layout",
+      "read_as": "not_sent",
+      "hex": ["0101010010012a0006010101020304092800020022"],
+      "means": "the hello of another app",
+      "source": "withings-local",
+      "where": "tests/test_codec.py L9-15",
+      "form": "as published"
+    },
+    {
+      "id": "connect-reason",
+      "read_as": "not_sent",
+      "hex": ["0101110000", "0101110006011800020001"],
+      "means": "asks why the device connected",
+      "source": "protocol-study",
+      "where": "docs/COMMAND_REFERENCE.md L160-163",
+      "form": "as published"
+    },
+    {
+      "id": "query-today",
+      "read_as": "not_sent",
+      "hex": ["0109a00005095a000104"],
+      "means": "asks for the totals of today",
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L1792-1804",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "time-set",
+      "read_as": "not_sent",
+      "hex": ["0105010014050100106a64e82e00001c206add549000000e10"],
+      "means": "sets the clock",
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L3200-3225",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "time-set-no-change-ahead",
+      "read_as": "not_sent",
+      "hex": ["0105010014050100106a64e82effffb9b000000000ffffb9b0"],
+      "means": "sets the clock",
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L3227-3241",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "ad-flags",
+      "read_as": "beacon",
+      "hex": ["10101103"],
+      "means": null,
+      "source": "withings-local",
+      "where": "tests/test_advertisement.py L10-15",
+      "form": "as published"
+    },
+    {
+      "id": "ad-setup-mode",
+      "read_as": "beacon",
+      "hex": ["1012110026001122334455"],
+      "means": null,
+      "source": "withings-local",
+      "where": "tests/test_advertisement.py L28-30",
+      "form": "as published"
+    },
+    {
+      "id": "ad-after-a-measurement",
+      "read_as": "beacon",
+      "hex": ["101211033401020304"],
+      "means": null,
+      "source": "withings-local",
+      "where": "tests/test_advertisement.py L31-32",
+      "form": "as published"
+    },
+    {
+      "id": "ad-scanwatch-2-idle",
+      "read_as": "beacon",
+      "hex": ["105e110134a1b2bc42"],
+      "means": ["WATCH", true, "a1b2", "bc42", false],
+      "form": "made up"
+    },
+    {
+      "id": "ad-scanwatch-2-wants-sync",
+      "read_as": "beacon",
+      "hex": ["105e110334a1b2bc42"],
+      "means": ["WATCH", true, "a1b2", "bc42", true],
+      "form": "made up"
+    },
+    {
+      "id": "ad-cuff-wants-sync",
+      "read_as": "beacon",
+      "hex": ["102d110334a1b2bc42"],
+      "means": ["CUFF", true, "a1b2", "bc42", true],
+      "form": "made up"
+    },
+    {
+      "id": "activity-window",
+      "read_as": "movement",
+      "hex": ["0105060036060100046a64787c06020002003c060a000400f501220603000e005e00001c0c0000000000000000060400020002060b000436b2153e"],
+      "means": [[1784969340, 60, 94, 0.0718, 2.45, null]],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L2630-2681",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "activity-two-windows",
+      "read_as": "movement",
+      "hex": ["010506002e060100040000138806020002003c0603000e005e00001c0c000000000000000006010004000013c40602000203c0"],
+      "means": [[5000, 60, 94, 0.0718, 0, null], [5060, 960, 0, 0, 0, null]],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L2683-2723",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "sleep-window",
+      "read_as": "movement",
+      "hex": ["0105060014060100040000138806020002030c060700020002"],
+      "means": [[5000, 780, 0, 0, 0, 2]],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L4327-4360",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "night-invented",
+      "read_as": "movement",
+      "hex": ["0105060050060100046553f100060200020258060700020000060100046553f358060200020708060700020001060100046553fa6006020002030c060700020002060100046553fd6c0602000204ec060700020001", "0105060064060100046554025806020002038406070002000306010004655405dc0602000200f006070002000006010004655406cc0602000205dc0607000200010601000465540ca806020002043806070002000306010004655410e0060200020384060700020000", "010506000401000000"],
+      "means": [[1700000000, 600, 0, 0, 0, 0], [1700000600, 1800, 0, 0, 0, 1], [1700002400, 780, 0, 0, 0, 2], [1700003180, 1260, 0, 0, 0, 1], [1700004440, 900, 0, 0, 0, 3], [1700005340, 240, 0, 0, 0, 0], [1700005580, 1500, 0, 0, 0, 1], [1700007080, 1080, 0, 0, 0, 3], [1700008160, 900, 0, 0, 0, 0]],
+      "form": "made up; withouthings reads the same from it"
+    },
+    {
+      "id": "second-read-of-the-same-span",
+      "read_as": "movement",
+      "hex": ["0105060032060100046553f10006020002003c0603000e002800000bb80000000000000000060100046553f13c06020002007801000000", "0105060052060100046553f10006020002003c0603000e002800000bb80000000000000000060100046553f13c060200020384060100046553f4c006020002003c0603000e001900000708000000000000000001000000"],
+      "means": [[1700000000, 60, 40, 0.03, 0, null], [1700000060, 900, 0, 0, 0, null], [1700000960, 60, 25, 0.018, 0, null]],
+      "form": "made up"
+    },
+    {
+      "id": "record-goes-on-in-the-next-frame",
+      "read_as": "movement",
+      "hex": ["010506000e060100046553f10006020002003c", "01050600160603000e002800000bb8000000000000000001000000"],
+      "means": [[1700000000, 60, 40, 0.03, 0, null]],
+      "form": "made up"
+    },
+    {
+      "id": "heart-rate",
+      "read_as": "heart_rate",
+      "hex": ["01092800100601000400001388092900043e040000"],
+      "means": {"5000": 62},
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L2117-2151",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "body-temperature",
+      "read_as": "body_temperature",
+      "hex": ["0109780030060100040000138806020002003c09c60006000200008e9406010004000013c406020002000009c600060005000090a6"],
+      "means": {"5000": 36.5},
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L2939-2975",
+      "form": "the values as published, written as bytes by that project"
+    },
+    {
+      "id": "spo2-invented",
+      "read_as": "blood_oxygen",
+      "hex": ["010978001c060100046553f10006020002001e0995000603c1005a000001000000"],
+      "means": {"1700000000": 96.1},
+      "form": "made up; withouthings reads the same from it"
+    },
+    {
+      "id": "hrv-invented",
+      "read_as": "heart_rate_variability",
+      "hex": ["010978001c060100046553f10006020002002509d800063a002900234801000000"],
+      "means": {"1700000000": 35},
+      "form": "made up; withouthings reads the same from it"
+    },
+    {
+      "id": "breathing-rate-invented",
+      "read_as": "respiratory_rate",
+      "hex": ["0109780018060100046553f10006020002002509d90002000e01000000"],
+      "means": {"1700000000": 14},
+      "form": "made up; withouthings reads the same from it"
+    },
+    {
+      "id": "stored-junk-users",
+      "read_as": "groups",
+      "hex": ["01010f0033011600170000000701030000002a0000dead0000beef006553f1000117000800011a990001fffd01170008000000d70006ffff", "01010f000401000000"],
+      "means": [[[1700000000, 42, {"1": 72.345, "6": 21.5}]], 0],
+      "source": "withings-local",
+      "where": "tests/test_auth_measures.py L42-52",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-bad-group",
+      "read_as": "groups",
+      "hex": ["01010f006f011600170000000701030000002a0000000000000000006553f1000117000800011a990001fffd011600100000000801010000002b006553f1640001170008000138800001fffd0116000f0000000901010000002c006553f1c80117000100011700080000ea600001fffd01000000"],
+      "means": [[[1700000000, 42, {"1": 72.345}], [1700000200, 44, {"1": 60}]], 1],
+      "source": "withings-local",
+      "where": "tests/test_auth_measures.py L82-95",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-value-first",
+      "read_as": "groups",
+      "hex": ["01010f00100117000800011a990001fffd01000000"],
+      "means": [[], 0],
+      "source": "withings-local",
+      "where": "tests/test_auth_measures.py L98-100",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-one-user",
+      "read_as": "groups",
+      "hex": ["01010f002f0116000f0000000801010000001b006553f1000117000800011b340001fffd01170008000038a40008fffd01000000"],
+      "means": [[[1700000000, 27, {"1": 72.5, "8": 14.5}]], 0],
+      "source": "withings-bridge",
+      "where": "app/src/test/java/pl/local/withingsbridge/ble/WppMeasurementParserTest.kt L12-33",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-guest",
+      "read_as": "groups",
+      "hex": ["01010f001f0116000b000000090000016553f1010117000800013c680001fffd01000000"],
+      "means": [[[1700000001, -1, {"1": 81}]], 0],
+      "source": "withings-bridge",
+      "where": "app/src/test/java/pl/local/withingsbridge/ble/WppMeasurementParserTest.kt L36-48",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-two-users-possible",
+      "read_as": "groups",
+      "hex": ["01010f002b011600170000000a02030000001b0000002c00000063006553f10301170008000111700001fffd01000000"],
+      "means": [[[1700000003, 0, {"1": 70}]], 0],
+      "source": "withings-bridge",
+      "where": "app/src/test/java/pl/local/withingsbridge/ble/WppMeasurementParserTest.kt L51-62",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-user-unknown",
+      "read_as": "groups",
+      "hex": ["01010f001f0116000b0000000b0000006553f10401170008000111700001fffd01000000"],
+      "means": [[[1700000004, 0, {"1": 70}]], 0],
+      "source": "withings-bridge",
+      "where": "app/src/test/java/pl/local/withingsbridge/ble/WppMeasurementParserTest.kt L65-74",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-group-goes-on-in-the-next-frame",
+      "read_as": "groups",
+      "hex": ["01010f001a0bb9000212340116000b0000002c0000006b49d268012b000109", "01010f001701170008000001c300b1000009b9000301020301000000"],
+      "means": [[[1800000104, 0, {"177": 451}]], 0],
+      "source": "withings-bridge",
+      "where": "app/src/test/java/pl/local/withingsbridge/ble/WppMeasurementParserTest.kt L218-256",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "stored-check-without-result",
+      "read_as": "readings",
+      "hex": ["01010f00270116001700000000010300001b590000000000000000006a7f557901170008000000000036ffff"],
+      "means": [[], 1],
+      "source": "withouthings",
+      "where": "wpp/src/client.rs L2210-2256",
+      "form": "the values as published, written as bytes by that project; the number of the person is made up"
+    },
+    {
+      "id": "cuff-one-reading",
+      "read_as": "readings",
+      "hex": ["01010f00490114000201000116001700000001010300001b590000000000000000006553f1000117000800000079000a0000011700080000004f000900000117000800000040000b000001000000"],
+      "means": [[[1700000000, 7001, 121, 79, 64]], 0],
+      "form": "made up"
+    },
+    {
+      "id": "cuff-two-people",
+      "read_as": "readings",
+      "hex": ["01010f00880114000201000116001700000001010300001b590000000000000000006553f1000117000800000079000a0000011700080000004f000900000117000800000040000b00000116001700000002010300001b5a0000000000000000006553ff10011700080000008b000a0000011700080000005800090000011700080000004b000b000001000000"],
+      "means": [[[1700000000, 7001, 121, 79, 64], [1700003600, 7002, 139, 88, 75]], 0],
+      "form": "made up"
+    },
+    {
+      "id": "cuff-incomplete-second",
+      "read_as": "readings",
+      "hex": ["01010f00700114000201000116001700000001010300001b590000000000000000006553f1000117000800000079000a0000011700080000004f000900000117000800000040000b00000116001700000002010300001b5a0000000000000000006553ff10011700080000008b000a000001000000"],
+      "means": [[[1700000000, 7001, 121, 79, 64]], 1],
+      "form": "made up"
+    },
+    {
+      "id": "cuff-newest-first",
+      "read_as": "readings",
+      "hex": ["01010f00880114000201000116001700000002010300001b5a0000000000000000006553ff10011700080000008b000a0000011700080000005800090000011700080000004b000b00000116001700000001010300001b590000000000000000006553f1000117000800000079000a0000011700080000004f000900000117000800000040000b000001000000"],
+      "means": [[[1700000000, 7001, 121, 79, 64], [1700003600, 7002, 139, 88, 75]], 0],
+      "form": "made up"
+    },
+    {
+      "id": "cuff-damaged-group",
+      "read_as": "readings",
+      "hex": ["01010f007a0114000201000116001700000001010300001b590000000000000000006553f1000117000800000079000a0000011700080000004f000900000117000800000040000b00000116000900000002010300001b011700080000008b000a0000011700080000005800090000011700080000004b000b000001000000"],
+      "means": [[[1700000000, 7001, 121, 79, 64]], 1],
+      "form": "made up"
+    },
+    {
+      "id": "cuff-guest",
+      "read_as": "readings",
+      "hex": ["01010f00880114000201000116001700000001010300001b590000000000000000006553f1000117000800000079000a0000011700080000004f000900000117000800000040000b0000011600170000000300030000000000000000000000000165540d200117000800000076000a0000011700080000004c000900000117000800000046000b000001000000"],
+      "means": [[[1700000000, 7001, 121, 79, 64], [1700007200, -1, 118, 76, 70]], 0],
+      "form": "made up"
+    },
+    {
+      "id": "cuff-clock-not-set",
+      "read_as": "readings",
+      "hex": ["01010f00490114000201000116001700000001010300001b59000000000000000000000015180117000800000079000a0000011700080000004f000900000117000800000040000b000001000000"],
+      "means": [[[5400, 7001, 121, 79, 64]], 0],
+      "form": "made up"
+    },
+    {
+      "id": "cuff-value-zero",
+      "read_as": "readings",
+      "hex": ["01010f00490114000201000116001700000001010300001b590000000000000000006553f1000117000800000000000a00000117000800000000000900000117000800000000000b000001000000"],
+      "means": [[], 1],
+      "form": "made up"
+    },
+    {
+      "id": "cuff-same-time-two-groups",
+      "read_as": "readings",
+      "hex": ["01010f00640114000201000116001700000001010300001b590000000000000000006553f1000117000800000079000a0000011700080000004f000900000116001700000002010300001b590000000000000000006553f1000117000800000040000b000001000000"],
+      "means": [[[1700000000, 7001, 121, 79, 64]], 0],
+      "form": "made up"
+    },
+    {
+      "id": "stored-eleven-groups",
+      "read_as": "apart",
+      "hex": ["01010f01590116000f00000001010100001b59006b49d20001170008000156940001fffd0116000f00000002010100001b59006b49d20101170008000156930001fffd0116000f00000003010100001b59006b49d20201170008000156920001fffd0116000f00000004010100001b59006b49d20301170008000156910001fffd0116000f00000005010100001b59006b49d20401170008000156900001fffd0116000f00000006010100001b59006b49d205011700080001568f0001fffd0116000f00000007010100001b59006b49d206011700080001568e0001fffd0116000f00000008010100001b59006b49d207011700080001568d0001fffd0116000f00000009010100001b59006b49d208011700080001568c0001fffd0116000f0000000a010100001b59006b49d209011700080001568b0001fffd0116000f0000000b010100001b59006b49d20a011700080001568a0001fffd01000000"],
+      "means": {"groups": 11},
+      "source": "withings-bridge",
+      "where": "app/src/test/java/pl/local/withingsbridge/ble/WppMeasurementParserTest.kt L268-282",
+      "form": "the values as published, written as bytes in the published layout; the number of the person is made up"
+    },
+    {
+      "id": "challenge-answer",
+      "read_as": "apart",
+      "hex": ["0101280027012200231130303a31313a32323a33333a34343a353510000102030405060708090a0b0c0d0e0f"],
+      "means": {"challenge": "000102030405060708090a0b0c0d0e0f", "address": "00:11:22:33:44:55", "key": "test-kl-not-a-real-secret-000000", "answer": "9436bcff5e90ec1b0a13cd1776e98e1095ff4f53"},
+      "source": "withings-local",
+      "where": "tests/test_auth_measures.py L8-16",
+      "form": "number and result as published, put into a message"
+    },
+    {
+      "id": "challenge-reply-layout",
+      "read_as": "apart",
+      "hex": ["010128004001230015149436bcff5e90ec1b0a13cd1776e98e1095ff4f53012200231130303a31313a32323a33333a34343a353510aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+      "means": {"objects": [291, 290], "order": "the answer first, then the address and a challenge of our own"},
+      "source": "withings-local",
+      "where": "tests/test_auth_measures.py L19-27",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "device-proves-itself",
+      "read_as": "apart",
+      "hex": ["0101010019012300151404be9096b19309fa241849729d4bb7f09eeba55f"],
+      "means": {"rule": "the device answers our challenge the same way: SHA-1 of our challenge, the address and the key", "our_challenge": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "answer": "04be9096b19309fa241849729d4bb7f09eeba55f", "if_wrong": "stop, send nothing more"},
+      "source": "withings-local",
+      "where": "tests/test_client.py L58-69 and custom_components/withings_local/withings_wpp/client.py L276-295",
+      "form": "the values as published, written as bytes in the published layout"
+    },
+    {
+      "id": "probe-answered-without-a-challenge",
+      "read_as": "apart",
+      "hex": ["010101004f01010046000100020a426f647920536d6172741130303a31313a32323a33333a34343a3535103031323334353637383961626364656600000007034d46470000000a000000140000001e012c000100"],
+      "means": {"after": "the first question (0x0101)", "rule": "the device is in setup mode and asks for no key: end the session and tell the owner, do not wait"},
+      "source": "withings-local",
+      "where": "docs/protocol.md L23-40 and custom_components/withings_local/withings_wpp/client.py L276-286; the same case in withouthings wpp/src/client.rs L3400-3423",
+      "form": "the layout as published, made-up values"
+    }
+  ],
+  "not_read": [
+    {
+      "id": "spo2-third-field-3",
+      "read_as": "blood_oxygen",
+      "hex": ["010978001c060100046553f10006020002001e0995000603c1003d000301000000"],
+      "means": {},
+      "form": "made up"
+    },
+    {
+      "id": "spo2-twelve-bytes",
+      "read_as": "blood_oxygen",
+      "hex": ["0109780022060100046553f10006020002001e0995000c000003c10000003d0000000001000000"],
+      "means": {},
+      "form": "made up"
+    },
+    {
+      "id": "breathing-rate-four-bytes",
+      "read_as": "respiratory_rate",
+      "hex": ["010978001a060100046553f10006020002001e09d900040000000e01000000"],
+      "means": {},
+      "form": "made up"
+    },
+    {
+      "id": "breathing-rate-1000",
+      "read_as": "respiratory_rate",
+      "hex": ["0109780018060100046553f10006020002001e09d9000203e801000000"],
+      "means": {},
+      "form": "made up"
+    },
+    {
+      "id": "breathing-index",
+      "read_as": "respiratory_rate",
+      "hex": ["010978001a060100046553f10006020002001e09a000040001002801000000"],
+      "means": {},
+      "form": "made up"
+    },
+    {
+      "id": "group-with-22-bytes",
+      "read_as": "readings",
+      "hex": ["01010f004801140002010001160016000000010100001b590000000000000000006553f1000117000800000079000a0000011700080000004f000900000117000800000040000b000001000000"],
+      "means": [[], 1],
+      "form": "made up"
+    }
+  ]
+}

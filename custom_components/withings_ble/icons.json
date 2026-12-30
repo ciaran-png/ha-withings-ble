@@ -1,0 +1,79 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "nearby": {
+        "default": "mdi:bluetooth-off",
+        "state": {
+          "on": "mdi:bluetooth"
+        }
+      }
+    },
+    "button": {
+      "read_now": {
+        "default": "mdi:sync"
+      }
+    },
+    "sensor": {
+      "active_calories_today": {
+        "default": "mdi:fire"
+      },
+      "awake": {
+        "default": "mdi:eye-outline"
+      },
+      "blood_oxygen": {
+        "default": "mdi:water-percent"
+      },
+      "deep_sleep": {
+        "default": "mdi:sleep"
+      },
+      "diastolic_blood_pressure": {
+        "default": "mdi:heart-minus"
+      },
+      "distance_today": {
+        "default": "mdi:map-marker-distance"
+      },
+      "heart_rate": {
+        "default": "mdi:heart-pulse"
+      },
+      "heart_rate_variability": {
+        "default": "mdi:heart-flash"
+      },
+      "last_measurement": {
+        "default": "mdi:calendar-clock"
+      },
+      "last_read": {
+        "default": "mdi:sync"
+      },
+      "light_sleep": {
+        "default": "mdi:sleep"
+      },
+      "newest_measurement": {
+        "default": "mdi:clock-outline"
+      },
+      "pulse": {
+        "default": "mdi:heart-pulse"
+      },
+      "rem_sleep": {
+        "default": "mdi:sleep"
+      },
+      "respiratory_rate": {
+        "default": "mdi:lungs"
+      },
+      "sleep_end": {
+        "default": "mdi:weather-sunset-up"
+      },
+      "sleep_start": {
+        "default": "mdi:weather-night"
+      },
+      "steps_today": {
+        "default": "mdi:shoe-print"
+      },
+      "systolic_blood_pressure": {
+        "default": "mdi:heart-plus"
+      },
+      "time_asleep": {
+        "default": "mdi:bed-clock"
+      }
+    }
+  }
+}
