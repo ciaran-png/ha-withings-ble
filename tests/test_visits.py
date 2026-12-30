@@ -24,8 +24,10 @@ from homeassistant.helpers import (
     entity_registry as er,
     issue_registry as ir,
 )
+from homeassistant.helpers.storage import Store
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
+from homeassistant.util.file import WriteError
 
 from .helpers import (
     DAY,
@@ -1241,6 +1243,21 @@ async def test_unload_during_a_visit(
     await hear(hass, adapter, watch)
     assert watch.visits == 2
     assert state(hass, "heart_rate") == "71"
+
+
+async def test_unload_while_nothing_can_be_saved(
+    hass: HomeAssistant,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Home Assistant 2027.1 raises the error. Earlier releases only log it."""
+    entry = await set_up(watch)
+    no_space = WriteError("No space left on device")
+    with patch.object(Store, "_async_write_data", side_effect=no_space):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    assert "No space left on device" in caplog.text
 
 
 async def test_nothing_is_heard_after_an_unload(

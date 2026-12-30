@@ -19,6 +19,7 @@ from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
+from homeassistant.util.file import WriteError
 
 from . import history
 from .beacon import Beacon
@@ -86,6 +87,18 @@ def async_entry_of(hass: HomeAssistant, beacon: Beacon) -> ConfigEntry | None:
 def storage(hass: HomeAssistant, mac: str) -> Store[dict[str, Any]]:
     """Return where the memory of a device is kept."""
     return Store(hass, 1, f"{DOMAIN}.{device_id(mac)}", private=True)
+
+
+async def async_save(store: Store[dict[str, Any]], memory: Memory) -> None:
+    """Save the memory of a device now, or say that it was not possible.
+
+    Home Assistant raises the error from 2027.1 on. What comes next, an unload or
+    the end of the setup, goes on all the same.
+    """
+    try:
+        await store.async_save(memory.dump())
+    except WriteError as err:
+        _LOGGER.error("What the device said could not be saved: %s", err)
 
 
 @callback
@@ -166,7 +179,7 @@ class WithingsCoordinator(DataUpdateCoordinator[Memory]):
         if self._listener:
             self._listener.async_stop()
         await self._async_end_visit()
-        await self._storage.async_save(self.data.dump())
+        await async_save(self._storage, self.data)
         if self.config_entry.disabled_by:
             async_settle(self.hass, self.config_entry, ISSUES)
 

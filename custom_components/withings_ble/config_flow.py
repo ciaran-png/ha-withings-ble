@@ -35,7 +35,7 @@ from homeassistant.helpers.selector import (
 
 from .beacon import Beacon, describe, parse_beacon
 from .const import CONF_KEY, CONF_MODEL, DOMAIN, KEY_URL, NAMES
-from .coordinator import async_entry_of, storage
+from .coordinator import async_entry_of, async_save, storage
 from .listen import Listener, async_looking_closer
 from .memory import Memory
 from .protocol import Key, Kind
@@ -317,7 +317,7 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_update_reload_and_abort(
                 entry, data=data, reason="already_configured"
             )
-        await storage(self.hass, self._mac).async_save(self._memory.dump())
+        await async_save(storage(self.hass, self._mac), self._memory)
         return self.async_create_entry(title=NAMES[self._kind], data=data)
 
     def _entry(self) -> ConfigEntry | None:

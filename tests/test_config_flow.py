@@ -20,7 +20,9 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import EVENT_DATA_ENTRY_FLOW_PROGRESSED
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from homeassistant.util.file import WriteError
 
 from .helpers import (
     HOUR,
@@ -622,6 +624,18 @@ async def test_two_windows_for_two_watches(
     assert done["result"].unique_id == second.mac
     adapter.hear(watch)
     done = await answer(hass, card)
+    assert (done["type"], done["result"].unique_id) == ("create_entry", watch.mac)
+
+
+async def test_added_while_nothing_can_be_saved(
+    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch
+) -> None:
+    """Home Assistant 2027.1 raises the error. Earlier releases only log it."""
+    adapter.hear(watch)
+    form = await begin(hass, "watch")
+    no_space = WriteError("No space left on device")
+    with patch.object(Store, "_async_write_data", side_effect=no_space):
+        done = await answer(hass, form, key=KEY)
     assert (done["type"], done["result"].unique_id) == ("create_entry", watch.mac)
 
 
