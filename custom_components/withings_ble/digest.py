@@ -74,21 +74,25 @@ def nights(
     one sleep on a day, the longest counts.
     """
     found: dict[date, Totals] = {}
+    unknown: date | None = None
     for sleep in _sleeps(windows):
         start, end = sleep[0].start, _end(sleep[-1])
+        day = day_of(end, zone)
+        if since > midnight(day, zone) or start - since < GAP:
+            # The day may have had a longer sleep before, or this one began before.
+            unknown = day
         depths: Counter[int | None] = Counter()
         for window in sleep:
             depths[window.level] += window.seconds
         asleep = depths.total()
-        # Without the time before and after it, more may belong to it.
-        if asleep < SHORTEST or start - since < GAP or until - end < GAP:
+        # Without the time after it, more may belong to it.
+        if day == unknown or asleep < SHORTEST or until - end < GAP:
             continue
         seconds = {"time_asleep": asleep, "awake": max(end - start - asleep, 0)} | {
             key: depths[level] for key, level in _DEPTHS.items()
         }
         night: Totals = {"sleep_start": start, "sleep_end": end}
         night |= {key: round(each / HOUR, 2) for key, each in seconds.items()}
-        day = day_of(end, zone)
         if day not in found or night["time_asleep"] > found[day]["time_asleep"]:
             found[day] = night
     return found

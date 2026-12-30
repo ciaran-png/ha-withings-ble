@@ -30,8 +30,7 @@ async def async_get_config_entry_diagnostics(
         "newest_record_hours_ago": {
             stream: hours_ago(mark) for stream, mark in memory.marks.items()
         },
-        "broke_off": memory.cut,
-        "not_known_to_the_watch": memory.unknown,
+        "not_read": memory.failed,
         "windows": len(memory.windows),
         "readings_in_the_cuff": memory.count,
         "people": len(memory.people),

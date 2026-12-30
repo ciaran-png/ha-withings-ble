@@ -95,6 +95,8 @@ ERROR = 0x0100
 class Item(IntEnum):
     """The types of object that are read."""
 
+    # This is no type. It stands for the rest of a message that cannot be read.
+    UNREADABLE = -1
     END = 0x0100
     IDENTITY = 0x0101
     CUFF_BATTERY = 0x0107
@@ -110,7 +112,9 @@ class Item(IntEnum):
     SECONDS = 0x0602
     MOVEMENT = 0x0603
     SLEEP = 0x0607
+    # The same number comes as one or the other.
     CALORIES = 0x060A
+    OTHER_CALORIES = 0x0608
     HEART_RATE = 0x0929
     BLOOD_OXYGEN = 0x0995
     TEMPERATURE = 0x09C6
@@ -134,6 +138,10 @@ class Message(NamedTuple):
     def get(self, item: int) -> bytes:
         """Return the data of the first object of a type. Empty: there is none."""
         return next((data for found, data in self.objects if found == item), b"")
+
+    def has(self, item: int) -> bool:
+        """Tell whether there is an object of a type."""
+        return any(found == item for found, _ in self.objects)
 
 
 # Sending
@@ -189,7 +197,9 @@ def _objects(payload: bytes) -> Objects:
     while len(payload) >= 4:
         end = 4 + int.from_bytes(payload[2:4])
         if len(payload) < end:
-            raise ProtocolError("an object is longer than its message")
+            # The next message still begins where it should.
+            found.append((Item.UNREADABLE, b""))
+            break
         found.append((int.from_bytes(payload[:2]), payload[4:end]))
         payload = payload[end:]
     return found
@@ -198,7 +208,7 @@ def _objects(payload: bytes) -> Objects:
 # Signing in: each side proves to the other that it has the key.
 
 _ADDRESS = re.compile(rb"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
-_KEY = re.compile(r"([!-~]{32})(?::([!-~]{32}))?")
+_KEY = re.compile(r"([!-~]{32})(?:\s*:\s*([!-~]{32}))?")
 
 
 class Key(NamedTuple):
@@ -286,30 +296,39 @@ def _records(objects: Objects) -> Iterator[tuple[int, dict[int, bytes]]]:
     """Return the start of each record, and what comes after it."""
     start, found = 0, {}
     for item, data in [*objects, (Item.START, b"")]:
-        if item != Item.START:
+        if item not in (Item.START, Item.UNREADABLE):
             found[item] = data
             continue
-        if start:
+        # If a part cannot be read, the whole record is left out, and so is what
+        # comes after that part.
+        if start and item == Item.START:
             yield start, found
         start, found = int.from_bytes(data), {}
 
 
-def read_windows(objects: Objects) -> list[Window]:
-    """Return how the day and the night went."""
-    windows = []
+def read_windows(objects: Objects) -> dict[int, Window]:
+    """Return how the day and the night went, by the start of each record."""
+    records: dict[int, dict[int, bytes]] = {}
+    counted = {Item.MOVEMENT, Item.SLEEP}
     for start, found in _records(objects):
+        known = records.setdefault(start, {})
+        # Workouts are in the same list. One that begins together with some
+        # minutes says nothing about these.
+        if counted & found.keys() or not counted & known.keys():
+            known |= found
+    windows = {}
+    for start, found in records.items():
         moved = found.get(Item.MOVEMENT, b"")
+        calories = found.get(Item.CALORIES) or found.get(Item.OTHER_CALORIES, b"")
         sleep = found.get(Item.SLEEP)
         level = int.from_bytes(sleep) if sleep else None
-        windows.append(
-            Window(
-                start,
-                int.from_bytes(found.get(Item.SECONDS, b"")),
-                int.from_bytes(moved[:2]),
-                int.from_bytes(moved[2:6]) / 100_000,
-                int.from_bytes(found.get(Item.CALORIES, b"")[:2]) / 100,
-                level if level in (0, 1, 2, 3) else None,
-            )
+        windows[start] = Window(
+            start,
+            int.from_bytes(found.get(Item.SECONDS, b"")),
+            int.from_bytes(moved[:2]),
+            int.from_bytes(moved[2:6]) / 100_000,
+            int.from_bytes(calories[:2]) / 100,
+            level if level in (0, 1, 2, 3) else None,
         )
     return windows
 
@@ -320,8 +339,7 @@ def _heart_rate(data: bytes) -> float:
 
 def _blood_oxygen(data: bytes) -> float:
     """Return percents. Three numbers: tenths of them, a quality, an error."""
-    percent = int.from_bytes(data[:2]) / 10
-    return percent if len(data) == 6 and not any(data[4:]) and percent <= 100 else 0
+    return int.from_bytes(data[:2]) / 10 if len(data) == 6 and not any(data[4:]) else 0
 
 
 def _body_temperature(data: bytes) -> float:
@@ -338,31 +356,30 @@ def _variability(data: bytes) -> float:
 
 
 def _breathing(data: bytes) -> float:
-    rate = int.from_bytes(data) if len(data) == 2 else 0
-    return rate if rate < 200 else 0
+    return int.from_bytes(data) if len(data) == 2 else 0
 
 
-_VALUES: dict[str, tuple[Item, Callable[[bytes], float]]] = {
-    "heart_rate": (Item.HEART_RATE, _heart_rate),
-    "blood_oxygen": (Item.BLOOD_OXYGEN, _blood_oxygen),
-    "body_temperature": (Item.TEMPERATURE, _body_temperature),
-    "heart_rate_variability": (Item.VARIABILITY, _variability),
-    "respiratory_rate": (Item.BREATHING, _breathing),
+# With the lowest and the highest value that a body can have
+_VALUES: dict[str, tuple[Item, Callable[[bytes], float], float, float]] = {
+    "heart_rate": (Item.HEART_RATE, _heart_rate, 20, 250),
+    "blood_oxygen": (Item.BLOOD_OXYGEN, _blood_oxygen, 50, 100),
+    "body_temperature": (Item.TEMPERATURE, _body_temperature, 30, 45),
+    "heart_rate_variability": (Item.VARIABILITY, _variability, 1, 500),
+    "respiratory_rate": (Item.BREATHING, _breathing, 4, 60),
 }
 MOVEMENT = "movement"
 # What a watch keeps records of. Each has a question of the same name.
 STREAMS = (MOVEMENT, *_VALUES)
 
 
-def read_values(stream: str, objects: Objects) -> dict[int, float]:
-    """Return what was measured, by the time at which that began."""
-    item, value = _VALUES[stream]
-    return {
-        start: measured
-        for start, found in _records(objects)
-        # 0 stands for a measurement that did not work.
-        if (measured := value(found.get(item, b""))) > 0
-    }
+def read_values(stream: str, objects: Objects) -> tuple[dict[int, float], int]:
+    """Return what was measured by its time, and how many values made no sense."""
+    item, value, lowest, highest = _VALUES[stream]
+    values = {at: value(found.get(item, b"")) for at, found in _records(objects)}
+    # 0 stands for a measurement that did not work.
+    measured = {at: each for at, each in values.items() if each}
+    good = {at: each for at, each in measured.items() if lowest <= each <= highest}
+    return good, len(measured) - len(good)
 
 
 # The readings of a cuff. How they are laid out is known from scales of the same
@@ -385,9 +402,10 @@ class Reading(NamedTuple):
     pulse: float | None = None
 
 
-def read_count(answer: Message) -> int:
-    """Return how many readings a cuff has."""
-    return max(int.from_bytes(answer.get(Item.COUNT)[:2], signed=True), 0)
+def read_count(answer: Message) -> int | None:
+    """Return how many readings a cuff has. None: it does not say."""
+    data = answer.get(Item.COUNT)[:2]
+    return max(int.from_bytes(data, signed=True), 0) if data else None
 
 
 def read_groups(
@@ -398,7 +416,7 @@ def read_groups(
     values: dict[int, float] = {}
     unreadable = 0
     for item, data in objects:
-        if item == Item.GROUP:
+        if item in (Item.GROUP, Item.UNREADABLE):
             head = _group_head(data)
             unreadable += head is None
             # What comes after a head that cannot be read belongs to nobody.
@@ -429,12 +447,13 @@ def _group_head(data: bytes) -> tuple[int, int] | None:
 def read_readings(objects: Objects) -> tuple[list[Reading], int]:
     """Return the readings, oldest first, and how many made no sense."""
     groups, unreadable = read_groups(objects)
-    readings = [
-        Reading(at, user, systolic, diastolic, found.get(_PULSE) or None)
-        for (at, user), found in sorted(groups.items())
-        if (systolic := found.get(_SYSTOLIC, 0)) > 0
-        and (diastolic := found.get(_DIASTOLIC, 0)) > 0
-    ]
+    readings = []
+    for (at, user), found in sorted(groups.items()):
+        systolic, diastolic = found.get(_SYSTOLIC, 0), found.get(_DIASTOLIC, 0)
+        pulse = found.get(_PULSE, 0)
+        if 20 <= diastolic < systolic <= 300:
+            known = pulse if 20 <= pulse <= 250 else None
+            readings.append(Reading(at, user, systolic, diastolic, known))
     return readings, unreadable + len(groups) - len(readings)
 
 

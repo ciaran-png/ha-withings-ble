@@ -12,7 +12,11 @@ import pytest
 
 from custom_components.withings_ble.const import DOMAIN
 from custom_components.withings_ble.protocol import Kind, allowed
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    ConfigEntryDisabler,
+    ConfigEntryState,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
@@ -27,13 +31,17 @@ from .helpers import (
     DAY,
     HOUR,
     MINUTE,
+    ZONE,
     ClientSessionGenerator,
     Clock,
     MockConfigEntry,
+    async_mock_service,
     entry_of,
+    example,
     get_diagnostics_for_config_entry,
 )
 from .simulated_devices import (
+    KEY,
     OLD_WATCH_UUID,
     OTHER_KEY,
     SimulatedAdapter,
@@ -44,6 +52,7 @@ from .simulated_devices import (
     Taken,
     blood_oxygen,
     breathing,
+    frame,
     heart_rate,
     moved,
     slept,
@@ -79,6 +88,33 @@ async def hear(
     await settle(hass)
 
 
+async def visits_while_heard(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    device: SimulatedDevice,
+    clock: Clock,
+    *,
+    seconds: float,
+    every: float = 15 * MINUTE,
+) -> list[float]:
+    """Hear a device again and again. Return when somebody tried to visit it."""
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    coordinator = entry.runtime_data
+    visits = []
+    for _ in range(round(seconds / every)):
+        before = coordinator.visits
+        await hear(hass, adapter, device)
+        if coordinator.visits > before:
+            visits.append(clock.time())
+        clock.forward(every)
+    return visits
+
+
+def hour_of(timestamp: float) -> int:
+    """Return the hour of a day."""
+    return datetime.fromtimestamp(timestamp, ZONE).hour
+
+
 def state(hass: HomeAssistant, name: str, device: str = WATCH) -> str | None:
     """Return the state of an entity by its name."""
     for platform in ("sensor", "binary_sensor"):
@@ -106,13 +142,22 @@ async def press(hass: HomeAssistant) -> None:
     )
 
 
-def issues(hass: HomeAssistant) -> set[str]:
+def issues(hass: HomeAssistant, *, ignored: bool | None = None) -> set[str]:
     """Return what the owner is told under Repairs."""
     return {
         issue.translation_key
         for (domain, _), issue in ir.async_get(hass).issues.items()
-        if domain == DOMAIN and issue.active and issue.translation_key
+        if domain == DOMAIN
+        and issue.active
+        and issue.translation_key
+        and ignored in (None, issue.dismissed_version is not None)
     }
+
+
+def ignore_all(hass: HomeAssistant) -> None:
+    """Choose Ignore for everything under Repairs."""
+    for domain, issue in list(ir.async_get(hass).issues):
+        ir.async_ignore_issue(hass, domain, issue, True)
 
 
 def a_day(clock: Clock) -> dict[str, list[Any]]:
@@ -439,10 +484,12 @@ async def test_a_proxy_that_only_listens(
             monotonic=clock.monotonic,
         )
     ) as other:
-        await hear(hass, other, watch, rssi=-40)
-        assert watch.visits == 0
-        await hear(hass, adapter, watch)
-        assert watch.visits == 1
+        for visits in (0, 1):
+            await hear(hass, other, watch, rssi=-40)
+            assert watch.visits == visits
+            await hear(hass, adapter, watch)
+            assert watch.visits == visits + 1
+            clock.forward(HOUR)
 
 
 async def test_somebody_elses_watch(
@@ -539,16 +586,19 @@ async def test_a_read_that_breaks_off(
     assert data.last_read is None
     assert watch.client is None
 
-    # A quarter of an hour later it goes on. Again the link breaks, but later.
-    watch.breaks_after = 38
+    # A quarter of an hour later it goes on, with the other lists first. Again the
+    # link breaks, but later.
+    watch.breaks_after = 43
     clock.forward(14 * MINUTE)
     await hear(hass, adapter, watch)
     assert watch.visits == 1
     clock.forward(MINUTE)
     await hear(hass, adapter, watch)
     assert watch.visits == 2
+    assert watch.questions[-1] == "movement"
     assert state(hass, "steps_today") == "360"
     assert data.marks["movement"] == clock.at(6) - MINUTE
+    assert "movement" not in data.read
 
     # From then on there is less to read each time.
     watch.breaks_after = None
@@ -557,6 +607,141 @@ async def test_a_read_that_breaks_off(
     await hear(hass, adapter, watch)
     assert dict(watch.asked_from)["movement"] == clock.at(3)
     assert state(hass, "steps_today") == "600"
+    assert data.last_read == data.read["movement"] == clock.time()
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"refuses": {"respiratory_rate": (-1, 1000)}},
+        {"refuses": {"respiratory_rate": (-2, 1000)}},
+        {"refuses": {"respiratory_rate": (-3, 1000)}},
+        {"mute": ("respiratory_rate",)},
+    ],
+    ids=["refused", "busy", "unknown", "silent"],
+)
+async def test_one_question_that_is_never_answered(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    set_up: SetUp,
+    clock: Clock,
+    tick: Tick,
+    more: dict[str, Any],
+) -> None:
+    """It is asked at each visit, and in the way of nothing else."""
+    watch = SimulatedWatch(records=a_day(clock), **more)
+    entry = await set_up(watch)
+    with patch("custom_components.withings_ble.session.ANSWER", 0.05):
+        for day in range(4):
+            watch.records["heart_rate"].append(
+                heart_rate(int(clock.time()) - 60, 60 + day)
+            )
+            visits = await visits_while_heard(hass, adapter, watch, clock, seconds=DAY)
+            # From seven to eleven, once an hour. At first the pauses are shorter.
+            assert 15 <= len(visits) <= 16 + 2 * (day == 0)
+            assert all(7 <= hour_of(each) < 23 for each in visits)
+            assert state(hass, "heart_rate") == str(60 + day)
+            await tick()
+    data = entry.runtime_data.data
+    assert list(data.failed) == ["respiratory_rate"]
+    assert clock.time() - data.last_read < 12 * HOUR
+    # The others are not taken for old.
+    assert state(hass, "heart_rate") == "63"
+    assert state(hass, "respiratory_rate") == "unavailable"
+    assert state(hass, "battery") == "62"
+    assert not issues(hass)
+
+
+async def test_the_other_lists_come_first(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    """One that gets no answer ends the visit: the answer may still come later."""
+    watch.mute = ("heart_rate",)
+    entry = await set_up(watch)
+    with patch("custom_components.withings_ble.session.ANSWER", 0.05):
+        await hear(hass, adapter, watch)
+        assert watch.questions == ["battery", "movement", "heart_rate"]
+        assert entry.runtime_data.data.failed == {"heart_rate": None}
+        watch.received.clear()
+        clock.forward(15 * MINUTE)
+        await hear(hass, adapter, watch)
+    others = [each for each in STREAMS if each != "heart_rate"]
+    assert watch.questions == ["battery", *others, "heart_rate"]
+
+
+async def test_a_watch_that_does_not_tell_its_battery(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    watch.records = a_day(clock)
+    watch.mute = ("battery",)
+    entry = await set_up(watch)
+    with patch("custom_components.withings_ble.session.ANSWER", 0.05):
+        await hear(hass, adapter, watch)
+    assert state(hass, "battery") == "unknown"
+    assert state(hass, "steps_today") == "1500"
+    assert entry.runtime_data.data.failed == {}
+
+
+async def test_a_list_without_an_end(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    watch.records = a_day(clock)
+    say = watch._say_list
+
+    def answers(message: bytes) -> list[bytes]:
+        return list(say(message))[:-1]
+
+    watch._say_respiratory_rate = answers  # type: ignore[attr-defined]
+    await set_up(watch)
+    with patch("custom_components.withings_ble.session.ANSWER", 0.05):
+        visits = await visits_while_heard(hass, adapter, watch, clock, seconds=2 * DAY)
+    assert 30 <= len(visits) <= 34
+    assert all(7 <= hour_of(each) < 23 for each in visits)
+    assert state(hass, "steps_today") == "unknown"
+    assert state(hass, "heart_rate") == "71"
+
+
+@pytest.mark.parametrize("stream", ["movement", "respiratory_rate"])
+async def test_a_record_that_cannot_be_read(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    clock: Clock,
+    stream: str,
+) -> None:
+    """It stays in the memory of the watch. The rest has to come all the same."""
+    watch.records = a_day(clock)
+    watch.batch = 1
+    # The last one of the list. An object in it is longer than it is.
+    say = watch._say_list
+
+    def answers(message: bytes) -> list[bytes]:
+        *before, odd, end = say(message)
+        return [*before, odd[:7] + b"\xff" + odd[8:], end]
+
+    setattr(watch, f"_say_{stream}", answers)
+    entry = await set_up(watch)
+    await hear(hass, adapter, watch)
+    data = entry.runtime_data.data
+    assert data.failed == {}
+    assert data.ignored == 1
+    assert state(hass, "heart_rate") == "71"
+    assert state(hass, "steps_today") == ("1000" if stream == "movement" else "1500")
+    clock.forward(HOUR)
+    await hear(hass, adapter, watch)
     assert data.last_read == clock.time()
 
 
@@ -573,15 +758,13 @@ async def test_it_is_left_alone_for_longer_each_time(
     with patch.object(
         SimulatedClient, "connect", side_effect=BleakError("no slot"), autospec=True
     ) as connect:
-        tries = 0
-        for minutes in (15, 30, 60, 120, 240, 240):
+        for tries, minutes in enumerate((15, 30, 60, 120, 240, 240), 1):
             await hear(hass, adapter, watch)
-            assert len(connect.mock_calls) > tries
-            tries = len(connect.mock_calls)
-            assert "no slot" in str(entry.runtime_data.error)
+            assert connect.call_count == tries
+            assert str(entry.runtime_data.error) == "BleakConnectionError"
             clock.forward(minutes * MINUTE - 1)
             await hear(hass, adapter, watch)
-            assert len(connect.mock_calls) == tries
+            assert connect.call_count == tries
             clock.forward(1)
     watch.unreachable = False
     await hear(hass, adapter, watch)
@@ -666,42 +849,40 @@ async def test_a_watch_that_is_busy(
     watch.refuses = {"heart_rate": (-2, 2)}
     entry = await set_up(watch)
     await hear(hass, adapter, watch)
+    data = entry.runtime_data.data
     assert watch.questions.count("heart_rate") == 2
     assert state(hass, "respiratory_rate") == "14"
     assert state(hass, "heart_rate") == "unknown"
-    assert state(hass, "last_read") == "unknown"
-    assert "error -2" in str(entry.runtime_data.error)
+    assert state(hass, "last_read") == moment(clock.time())
+    assert data.failed == {"heart_rate": -2}
     clock.forward(15 * MINUTE)
     await hear(hass, adapter, watch)
     assert state(hass, "heart_rate") == "71"
-    assert state(hass, "last_read") == moment(clock.time())
+    assert data.failed == {}
 
 
-async def test_a_question_that_the_firmware_does_not_know(
+@pytest.mark.parametrize("code", [-1, -3, -8, -9])
+async def test_a_question_that_is_refused_once(
     hass: HomeAssistant,
     adapter: SimulatedAdapter,
     watch: SimulatedWatch,
     set_up: SetUp,
     clock: Clock,
+    code: int,
 ) -> None:
+    """Whatever the reason was, it may be over."""
     watch.records = a_day(clock)
-    watch.refuses = {"body_temperature": (-3, 1), "battery": (-3, 1)}
+    watch.refuses = {"body_temperature": (code, 1), "battery": (code, 1)}
     entry = await set_up(watch)
     await hear(hass, adapter, watch)
     assert entry.runtime_data.error is None
-    assert state(hass, "last_read") == moment(clock.time())
+    assert entry.runtime_data.data.failed == {"body_temperature": code}
     assert state(hass, "body_temperature") == "unknown"
     assert state(hass, "battery") == "unknown"
     clock.forward(HOUR)
     await hear(hass, adapter, watch)
-    assert watch.questions.count("body_temperature") == 1
-    assert state(hass, "battery") == "62"
-    # An update may have changed that.
-    watch.firmware += 1
-    clock.forward(HOUR)
-    await hear(hass, adapter, watch)
-    assert watch.questions.count("body_temperature") == 2
     assert state(hass, "body_temperature") == "36.6"
+    assert state(hass, "battery") == "62"
 
 
 async def test_a_firmware_that_knows_nothing(
@@ -712,6 +893,28 @@ async def test_a_firmware_that_knows_nothing(
     await hear(hass, adapter, watch)
     assert "none of the questions" in str(entry.runtime_data.error)
     assert state(hass, "last_read") == "unknown"
+
+
+async def test_something_that_nobody_has_thought_of(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The log has the details, and the next visit takes place."""
+    entry = await set_up(watch)
+    await hear(hass, adapter, watch)
+    with (
+        patch("custom_components.withings_ble.visit._read_watch", side_effect=KeyError),
+        pytest.raises(HomeAssistantError, match="Its log says what"),
+    ):
+        await press(hass)
+    (error,) = (each for each in caplog.records if each.levelname == "ERROR")
+    assert error.name == "custom_components.withings_ble.visit"
+    assert watch.client is None
+    await press(hass)
+    assert entry.runtime_data.error is None
 
 
 @pytest.mark.parametrize("more", [{"needs_pairing": True}, {"uuids": ()}])
@@ -785,8 +988,90 @@ async def test_a_watch_with_a_new_key(
     assert not issues(hass)
     await tick(1)
     assert issues(hass) == {"new_key"}
-    # It may have been a visitor.
-    await tick(HOUR)
+    # It may have been a visitor. Only the watch itself can tell.
+    await tick(2 * HOUR)
+    assert issues(hass) == {"new_key"}
+    watch.key = KEY
+    await hear(hass, adapter, watch)
+    assert not issues(hass)
+
+
+async def test_what_was_ignored_stays_ignored(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    clock: Clock,
+    tick: Tick,
+) -> None:
+    """Until it is over. If it happens again after that, it is news."""
+    entry = await set_up(watch)
+    await hear(hass, adapter, watch)
+    neighbor = SimulatedWatch(address="42:00:00:00:00:09", key=OTHER_KEY)
+    await tick(2 * DAY)
+    for told in ({"new_key"}, {"new_key", "not_read"}):
+        await hear(hass, adapter, neighbor)
+        await tick()
+        assert issues(hass) == told
+        ignore_all(hass)
+        for hours in (0.1, 2, 6):
+            await tick(hours * HOUR)
+            await hear(hass, adapter, neighbor)
+        assert issues(hass, ignored=False) == set()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await tick()
+        assert issues(hass, ignored=True) == told
+        await tick(DAY)
+    watch.records = a_day(clock)
+    await hear(hass, adapter, watch)
+    assert not issues(hass)
+    await tick(3 * DAY + 1)
+    assert issues(hass, ignored=False) == {"not_read"}
+
+
+async def test_nobody_is_told_about_a_watch_that_is_switched_off_here(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    tick: Tick,
+) -> None:
+    for end in ("disabled", "removed"):
+        entry = await set_up(watch)
+        await hear(hass, adapter, watch)
+        await tick(3 * DAY + 1)
+        assert issues(hass) == {"not_read"}
+        if end == "disabled":
+            await hass.config_entries.async_set_disabled_by(
+                entry.entry_id, ConfigEntryDisabler.USER
+            )
+        else:
+            await hass.config_entries.async_remove(entry.entry_id)
+        assert not issues(hass)
+        await settle(hass)
+        if end == "disabled":
+            await hass.config_entries.async_remove(entry.entry_id)
+
+
+async def test_a_watch_that_has_nothing_new(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    """Its clock may be wrong after its battery was empty."""
+    watch.records = a_day(clock)
+    await set_up(watch)
+    # It went back to 1970, and is read as always.
+    watch.records["heart_rate"].append(heart_rate(9000, 60))
+    await visits_while_heard(hass, adapter, watch, clock, seconds=3 * DAY, every=HOUR)
+    assert not issues(hass)
+    await visits_while_heard(hass, adapter, watch, clock, seconds=DAY, every=HOUR)
+    assert issues(hass) == {"nothing_new"}
+    watch.records["heart_rate"].append(heart_rate(int(clock.time()) - 60, 60))
+    clock.forward(HOUR)
+    await hear(hass, adapter, watch)
     assert not issues(hass)
 
 
@@ -862,6 +1147,22 @@ async def test_read_now(
         await press(hass)
     await first
     assert watch.visits == 3
+
+
+async def test_read_now_is_cut_off(
+    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch, set_up: SetUp
+) -> None:
+    """Nothing was read, so it does not look as if it was."""
+    entry = await set_up(watch)
+    await hear(hass, adapter, watch)
+    watch.stops_after = 3
+    watch.asked.clear()
+    with patch("custom_components.withings_ble.session.ANSWER", 60):
+        task = asyncio.create_task(press(hass))
+        await watch.asked.wait()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        with pytest.raises(HomeAssistantError, match="was interrupted"):
+            await task
 
 
 async def test_only_the_button_reads_at_once(
@@ -1008,31 +1309,198 @@ async def test_a_reading(
     assert hass.states.get("binary_sensor.bpm_connect_nearby") is None
 
 
-async def test_each_time_a_cuff_wakes_up(
+async def test_the_automation_in_the_readme(
     hass: HomeAssistant,
     adapter: SimulatedAdapter,
     cuff: SimulatedCuff,
     set_up: SetUp,
     clock: Clock,
 ) -> None:
-    """One visit, however long it is awake, and not within five minutes."""
+    """It runs once for each reading, and never without one."""
+    calls = async_mock_service(hass, "persistent_notification", "create")
+    assert await async_setup_component(hass, "automation", {"automation": example(0)})
+    entry = await set_up(cuff)
+
+    def told() -> list[str]:
+        messages = [call.data["message"] for call in calls]
+        calls.clear()
+        return messages
+
+    assert told() == []
+    for pressure in (121, 135):
+        cuff.readings.append(
+            Taken(int(clock.time()) - 9, 1001, pressure, pressure - 40, 60)
+        )
+        for _ in range(3):
+            await hear(hass, adapter, cuff)
+            clock.forward(HOUR)
+        assert told() == [f"{pressure} / {pressure - 40}"]
+
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        for disabled in (ConfigEntryDisabler.USER, None):
+            await hass.config_entries.async_set_disabled_by(entry.entry_id, disabled)
+        await settle(hass)
+        assert state(hass, "systolic_blood_pressure", CUFF) == str(pressure)
+        assert told() == []
+
+
+async def test_a_cuff_that_is_heard_all_the_time(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    cuff: SimulatedCuff,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    """Nobody has shown when a BPM Connect can be heard, or for how long.
+
+    It does not say whether it has a new reading, so the pauses get longer.
+    """
     await set_up(cuff)
+    cuff.readings = [Taken(int(clock.time()) - 9, 7001, 120, 80, 60)]
+    begin = clock.time()
+
+    async def visits(seconds: float, every: float) -> list[int]:
+        found = await visits_while_heard(
+            hass, adapter, cuff, clock, seconds=seconds, every=every
+        )
+        return [round((each - begin) / MINUTE) for each in found]
+
+    assert await visits(HOUR, 30) == [0, 1, 2, 4, 8, 16, 32]
+    assert await visits(11 * HOUR, 30) == [64, 128, 256, 496]
     # It works at night as well. Nobody is woken by it.
-    clock.forward(15 * HOUR)
-    for _ in range(10):
-        await hear(hass, adapter, cuff)
+    assert await visits(12 * HOUR, 5 * MINUTE) == [740, 980, 1220]
+    # A new reading comes within that time, and the pauses are short again.
+    cuff.readings = [Taken(int(clock.time()) - 9, 7001, 150, 90, 60)]
+    assert await visits(HOUR, 30) == [1460, 1461, 1462, 1464, 1468, 1476, 1492]
+    assert state(hass, "systolic_blood_pressure", CUFF) == "150"
+
+
+@pytest.mark.parametrize(
+    "more",
+    [{}, {"unreachable": True}, {"silent": True}, {"refuses": {"readings": (-1, 999)}}],
+    ids=["good", "unreachable", "silent", "refuses"],
+)
+async def test_a_cuff_that_is_heard_now_and_then(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    set_up: SetUp,
+    clock: Clock,
+    more: dict[str, Any],
+) -> None:
+    """With a weak signal, minutes pass between two packets."""
+    cuff = SimulatedCuff(readings=[Taken(int(clock.time()) - 9, 7001, 120, 80, 60)])
+    for name, value in more.items():
+        setattr(cuff, name, value)
+    await set_up(cuff)
+    with patch("custom_components.withings_ble.session.GREETING", 0.05):
+        visits = await visits_while_heard(
+            hass, adapter, cuff, clock, seconds=2 * DAY, every=6 * MINUTE
+        )
+    assert 14 <= len(visits) <= 20
+
+
+async def test_a_second_reading(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    cuff: SimulatedCuff,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    """Two in a row are usual. The cuff is heard for a minute after each."""
+    await set_up(cuff)
+    shown = []
+    for pressure in (150, 131, 128):
+        cuff.readings.append(Taken(int(clock.time()) - 9, 7001, pressure, 80, 60))
+        await visits_while_heard(hass, adapter, cuff, clock, seconds=60, every=5)
+        shown.append(state(hass, "systolic_blood_pressure", CUFF))
         clock.forward(60)
-    assert cuff.visits == 1
+    assert shown == ["150", "131", "128"]
+
+
+async def test_a_reading_that_is_not_over_yet(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    cuff: SimulatedCuff,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    """The cuff may be heard from the moment on in which somebody turns it on."""
+    await set_up(cuff)
+    for day in range(3):
+        await visits_while_heard(hass, adapter, cuff, clock, seconds=40, every=5)
+        cuff.readings.append(Taken(int(clock.time()) - 1, 7001, 120 + day, 80, 60))
+        await visits_while_heard(hass, adapter, cuff, clock, seconds=60, every=5)
+        assert state(hass, "systolic_blood_pressure", CUFF) == str(120 + day)
+        clock.forward(DAY)
+
+
+@pytest.mark.parametrize("after", [2, 4])
+async def test_a_link_that_breaks_once(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    cuff: SimulatedCuff,
+    set_up: SetUp,
+    clock: Clock,
+    after: int,
+) -> None:
+    """There is one more try at once, and then after a minute, while it is awake."""
+    await set_up(cuff)
+    cuff.readings = [Taken(int(clock.time()) - 9, 7001, 150, 90, 60)]
+    cuff.breaks_after = after
+    await hear(hass, adapter, cuff)
+    assert state(hass, "systolic_blood_pressure", CUFF) == "unknown"
     clock.forward(1)
     await hear(hass, adapter, cuff)
     assert cuff.visits == 2
-    clock.forward(299)
+    cuff.breaks_after = None
+    for visits in (2, 3):
+        clock.forward(60)
+        await hear(hass, adapter, cuff)
+        assert cuff.visits == visits
+    assert state(hass, "systolic_blood_pressure", CUFF) == "150"
+
+
+async def test_a_cuff_that_was_silent_is_used_again(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    cuff: SimulatedCuff,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    """However long the pause is, it is over then."""
+    entry = await set_up(cuff)
+    await visits_while_heard(hass, adapter, cuff, clock, seconds=6 * HOUR)
+    before = cuff.visits
+    clock.forward(HOUR)
+    assert entry.runtime_data.data.next_visit > clock.time()
     await hear(hass, adapter, cuff)
-    assert cuff.visits == 2
-    # It is still awake when the five minutes are over.
-    clock.forward(1)
+    assert cuff.visits == before + 1
+
+
+@pytest.mark.parametrize(
+    "answer", [None, [], [(0x0115, b"")], [(0x0114, b"\0\0")]], ids=str
+)
+async def test_a_count_that_nobody_understands(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    cuff: SimulatedCuff,
+    set_up: SetUp,
+    clock: Clock,
+    answer: list[tuple[int, bytes]] | None,
+) -> None:
+    """The readings are asked for all the same."""
+    if answer is None:
+        cuff.refuses = {"count": (-3, 1)}
+    else:
+        cuff._say_count = lambda _: iter(  # type: ignore[method-assign]
+            [frame(0x010F, *answer)]
+        )
+    cuff.readings = [Taken(int(clock.time()) - 9, 7001, 150, 90, 60)]
+    entry = await set_up(cuff)
     await hear(hass, adapter, cuff)
-    assert cuff.visits == 3
+    assert cuff.questions == ["count", "readings", "battery"]
+    assert entry.runtime_data.data.count is None
+    assert state(hass, "systolic_blood_pressure", CUFF) == "150"
 
 
 async def test_a_weak_signal_is_better_than_none(
@@ -1050,18 +1518,15 @@ async def test_a_cuff_whose_readings_nobody_takes(
     set_up: SetUp,
     clock: Clock,
 ) -> None:
-    """If there are more each time, the visits may be in the way of the app."""
+    """Each one is fetched, however many there are."""
     entry = await set_up(cuff)
-    visits = []
-    for day in range(6):
+    for day in range(10):
         cuff.readings.append(Taken(int(clock.time()) - 9, 7001, 120 + day, 80, 60))
         await hear(hass, adapter, cuff)
-        visits.append(cuff.visits)
+        assert state(hass, "systolic_blood_pressure", CUFF) == str(120 + day)
         clock.forward(DAY)
-    assert visits == [1, 2, 3, 3, 4, 5]
-    assert state(hass, "systolic_blood_pressure", CUFF) == "125"
-    # What was not heard meanwhile came later.
-    assert len(entry.runtime_data.data.readings) == 3
+    assert cuff.visits == 10
+    assert entry.runtime_data.data.count == 10
 
 
 async def test_an_empty_cuff(
@@ -1099,7 +1564,7 @@ async def test_a_cuff_that_falls_asleep(
     ]
     assert data.last_read is None
     cuff.breaks_after = None
-    clock.forward(5 * MINUTE)
+    clock.forward(5)
     await hear(hass, adapter, cuff)
     assert len(data.readings) == 8
     assert state(hass, "systolic_blood_pressure", CUFF) == "121"
@@ -1156,6 +1621,7 @@ async def test_diagnostics(
     await async_setup_component(hass, "diagnostics", {})
     watch.records = a_day(clock)
     watch.refuses = {"respiratory_rate": (-3, 1), "heart_rate": (-2, 2)}
+    watch.records["body_temperature"].append(temperature(clock.at(5), 50))
     entry = await set_up(watch)
     await hear(hass, adapter, watch)
     clock.forward(HOUR)
@@ -1165,22 +1631,53 @@ async def test_diagnostics(
         "firmware": "1234",
         "nearby": True,
         "visits": 1,
-        "error": "RefusedError('error -2')",
+        "error": None,
         "refusals": 0,
-        "last_read_hours_ago": None,
+        "last_read_hours_ago": 1.0,
         "newest_record_hours_ago": {
             "movement": 2.0,
             "blood_oxygen": 7.0,
             "body_temperature": 7.0,
             "heart_rate_variability": 7.0,
         },
-        "broke_off": [],
-        "not_known_to_the_watch": ["respiratory_rate"],
+        "not_read": {"heart_rate": -2, "respiratory_rate": -3},
         "windows": 9,
         "readings_in_the_cuff": 0,
         "people": 0,
-        "ignored": 0,
+        "ignored": 1,
     }
+
+
+async def test_no_name_in_the_diagnostics(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    enable_bluetooth: None,
+    watch: SimulatedWatch,
+    clock: Clock,
+    hass_client: ClientSessionGenerator,
+) -> None:
+    """The Bluetooth stack says which proxy was in use, and that has a name."""
+    await async_setup_component(hass, "diagnostics", {})
+    entry = entry_of(watch)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    with closing(
+        SimulatedAdapter(hass, name="Somebody's bedroom", monotonic=clock.monotonic)
+    ) as adapter:
+        for text in (
+            f"{watch.address}: Failed to connect: Somebody's bedroom (connectable=True)",
+            f"error=5 description=Insufficient authentication {watch.address}",
+        ):
+            with patch.object(SimulatedClient, "connect", side_effect=BleakError(text)):
+                await hear(hass, adapter, watch)
+            found: Any = await get_diagnostics_for_config_entry(
+                hass, hass_client, entry
+            )
+            assert found["error"] in (
+                "NotReachedError('BleakConnectionError')",
+                "NeedsPairingError('BleakConnectionError')",
+            )
+            clock.forward(HOUR)
 
 
 async def test_the_registry_does_not_give_the_key_away(

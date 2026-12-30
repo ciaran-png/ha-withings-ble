@@ -14,6 +14,7 @@ waits to be set up, that part is zero, and it does not ask for a key. A cuff is
 taken to do the same.
 """
 
+from collections.abc import Iterable
 from hashlib import sha1
 import re
 from typing import NamedTuple
@@ -87,6 +88,20 @@ def parse_beacon(info: BluetoothServiceInfo) -> Beacon | None:
     if tails or _CUFF_NAME.fullmatch(info.name):
         return Beacon(Kind.CUFF)
     return None
+
+
+def describe(infos: Iterable[BluetoothServiceInfo]) -> list[str]:
+    """Say for the log which devices of this maker are in the air.
+
+    The first two bytes are a version and the model. The others would tell which
+    device it is.
+    """
+    return [
+        f"{data[:2].hex() if data else 'no service data'}, {info.rssi} dBm"
+        for info in infos
+        if (data := info.service_data.get(SERVICE_DATA_UUID))
+        or _MAKER in info.manufacturer_data
+    ]
 
 
 def _parse_service_data(data: bytes) -> Beacon | None:

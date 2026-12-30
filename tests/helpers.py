@@ -8,15 +8,22 @@ is the only place that knows about the two packages.
 
 from datetime import datetime, timedelta
 from importlib.util import find_spec
+from pathlib import Path
 import time
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from custom_components.withings_ble.const import DOMAIN
+from homeassistant.util.yaml import parse_yaml
 
 from .simulated_devices import SimulatedCuff, SimulatedDevice
 
 if find_spec("pytest_homeassistant") is not None:
-    from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+    from pytest_homeassistant.common import (
+        MockConfigEntry,
+        async_fire_time_changed,
+        async_mock_service,
+    )
     from pytest_homeassistant.components.diagnostics import (
         get_diagnostics_for_config_entry,
     )
@@ -28,6 +35,7 @@ else:
     from pytest_homeassistant_custom_component.common import (
         MockConfigEntry,
         async_fire_time_changed,
+        async_mock_service,
     )
     from pytest_homeassistant_custom_component.components.diagnostics import (
         get_diagnostics_for_config_entry,
@@ -43,8 +51,10 @@ __all__ = [
     "Clock",
     "MockConfigEntry",
     "async_fire_time_changed",
+    "async_mock_service",
     "async_wait_recording_done",
     "entry_of",
+    "example",
     "get_diagnostics_for_config_entry",
 ]
 
@@ -81,6 +91,12 @@ class Clock:
         today = datetime.fromtimestamp(self._time, ZONE).date() + timedelta(days=day)
         start = datetime.combine(today, datetime.min.time(), ZONE).timestamp()
         return int(start + hour * HOUR)
+
+
+def example(number: int) -> Any:
+    """Return what the README tells people to paste into Home Assistant."""
+    readme = (Path(__file__).parent.parent / "README.md").read_text("utf-8")
+    return parse_yaml(readme.split("```yaml\n")[number + 1].split("```")[0])
 
 
 def entry_of(device: SimulatedDevice, **data: object) -> MockConfigEntry:

@@ -29,7 +29,7 @@
       "id": "object-longer-than-frame",
       "read_as": "message",
       "hex": ["01050400050001000aff"],
-      "means": "refused",
+      "means": [[1284, {"-1": ""}]],
       "source": "withouthings",
       "where": "wpp/src/frame.rs L326-334",
       "form": "as published"

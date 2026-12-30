@@ -53,6 +53,9 @@ There is no iPhone backup here. Make one first, or say where it is with --backup
 NO_KEY = """\
 There is no key of a Withings device in this backup. Is it a backup of the iPhone
 with the Withings app?"""
+NOT_READ = """\
+No backup was read, so it is not known whether there is a key. Make a new backup,
+or start again and enter the password."""
 NO_AES = f"""\
 This backup is encrypted. To read it, the Python package "cryptography" is
 needed. Install it, and start again:
@@ -96,12 +99,20 @@ class Backup:
     """The backup of one phone."""
 
     def __init__(self, folder: Path) -> None:
-        """Read what the backup says about itself."""
+        """Only remember where it is: it may be damaged."""
         self.folder = folder
-        self.manifest = _plist(folder / "Manifest.plist")
-        self.encrypted = bool(self.manifest.get("IsEncrypted"))
         # An encrypted backup has a key for each class of files.
         self._class_keys: dict[int, bytes] = {}
+
+    @property
+    def manifest(self) -> dict:
+        """Return what the backup says about itself."""
+        return _plist(self.folder / "Manifest.plist")
+
+    @property
+    def encrypted(self) -> bool:
+        """Return whether the backup needs a password."""
+        return bool(self.manifest.get("IsEncrypted"))
 
     def __str__(self) -> str:
         """Return the name of the phone and the day of the backup."""
@@ -148,8 +159,9 @@ class Backup:
             for suffix in ("", "-wal"):
                 if path + suffix in files:
                     self._copy(*files[path + suffix], Path(f"{copy}{suffix}"))
-            if copy.is_file():
-                yield copy
+            if not copy.is_file():
+                raise OSError("A file is missing")
+            yield copy
 
     def _copy(self, file_id: str, about: bytes, target: Path) -> None:
         stored = self.folder / file_id[:2] / file_id
@@ -170,7 +182,7 @@ class Backup:
         self, stored: Path, target: Path, in_class: int, wrapped: bytes
     ) -> None:
         if in_class not in self._class_keys:
-            raise KeyNotFoundError("Only the iPhone itself can open this backup.")
+            raise OSError("Only the iPhone itself can open it")
         key, chain = unwrap(self._class_keys[in_class], wrapped), bytes(16)
         with stored.open("rb") as source, target.open("wb") as out:
             while chunk := source.read(1 << 20):
@@ -227,7 +239,7 @@ def aes(key: bytes, data: bytes, chain: bytes | None = None) -> bytes:
             *(text(data), length, out, length, ctypes.byref(size())),
         )
         if failed:
-            raise OSError("The backup is damaged.")
+            raise OSError("It is damaged")
         return out.raw
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes  # noqa: PLC0415
 
@@ -269,6 +281,19 @@ def read_keys(database: Path) -> list[tuple[str, str]]:
     return found
 
 
+def opened(backup: Backup) -> bool:
+    """Ask for the password of a backup if it has one. Without it, leave it out."""
+    if not backup.encrypted:
+        return True
+    if not ON_A_MAC and not find_spec("cryptography"):
+        raise KeyNotFoundError(NO_AES)
+    password = getpass("Password of this backup (press Enter to skip it): ")
+    if password:
+        print("This takes a moment.")
+        backup.unlock(password)
+    return bool(password)
+
+
 def keys_in(backup: Backup) -> list[tuple[str, str]]:
     """Return the devices in a backup, and their keys."""
     # SQLite writes next to a database while it reads it, so it gets copies.
@@ -285,20 +310,25 @@ def find_keys(folders: list[Path]) -> tuple[Backup, list[tuple[str, str]]]:
     """Return the newest backup that has a key, and what it has."""
     if not (backups := find_backups(folders)):
         raise KeyNotFoundError(NO_BACKUP)
+    nothing_there = NOT_READ
     for backup in backups:
-        print(f"Reading the backup of {backup}.")
-        if backup.encrypted:
-            if not ON_A_MAC and not find_spec("cryptography"):
-                raise KeyNotFoundError(NO_AES)
-            password = getpass("Password of this backup (press Enter to skip it): ")
-            if not password:
+        try:
+            print(f"Reading the backup of {backup}.")
+            if not opened(backup):
                 continue
-            print("This takes a moment.")
-            backup.unlock(password)
-        if keys := keys_in(backup):
+            keys = keys_in(backup)
+        except (KeyNotFoundError, PermissionError, EOFError):
+            raise
+        except Exception as err:  # noqa: BLE001
+            # A damaged file can lead to any error. An older backup may be fine.
+            reason = getattr(err, "strerror", None) or err
+            print(f"This backup cannot be read: {type(err).__name__}, {reason}.")
+            continue
+        if keys:
             return backup, keys
         print("There is no key of a Withings device in it.")
-    raise KeyNotFoundError(NO_KEY)
+        nothing_there = NO_KEY
+    raise KeyNotFoundError(nothing_there)
 
 
 def main() -> int:
@@ -320,7 +350,7 @@ def main() -> int:
     except PermissionError:
         print(NO_ACCESS, file=sys.stderr)
         return 1
-    except (KeyNotFoundError, OSError, sqlite3.Error) as err:
+    except (KeyNotFoundError, OSError) as err:
         print(err, file=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):

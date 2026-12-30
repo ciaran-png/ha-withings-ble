@@ -58,14 +58,24 @@ def no_real_bluetooth() -> Generator[None]:
 
 
 @pytest.fixture(autouse=True)
-def impatient() -> Generator[None]:
-    """Wait a moment for an answer or for a device, not seconds or minutes."""
+def patient() -> Generator[None]:
+    """Wait for seconds at most. If a device answers, nothing takes that long."""
+    with (
+        patch(f"{HERE}.session.ANSWER", 5),
+        patch(f"{HERE}.session.GREETING", 5),
+        patch(f"{HERE}.session.PATIENCE", 0.01),
+        patch(f"{HERE}.config_flow.PATIENCE", 5),
+    ):
+        yield
+
+
+@pytest.fixture
+def impatient(patient: None) -> Generator[None]:
+    """Give up after a moment. This is for a device that says nothing."""
     with (
         patch(f"{HERE}.session.ANSWER", 0.2),
         patch(f"{HERE}.session.GREETING", 0.1),
-        patch(f"{HERE}.session.PATIENCE", 0.01),
         patch(f"{HERE}.config_flow.PATIENCE", 0.3),
-        patch(f"{HERE}.config_flow.OTHER", 0.05),
     ):
         yield
 

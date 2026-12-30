@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from custom_components.withings_ble.protocol import (
+    _VALUES,
     ERROR,
     HELLO,
     MOVEMENT,
@@ -38,7 +39,19 @@ from custom_components.withings_ble.protocol import (
     without_last_group,
 )
 
-from .simulated_devices import KEY, OTHER_KEY, Taken, frame, group, text
+from .simulated_devices import (
+    KEY,
+    OTHER_KEY,
+    Taken,
+    blood_oxygen,
+    breathing,
+    frame,
+    group,
+    heart_rate,
+    temperature,
+    text,
+    variability,
+)
 
 VECTORS = json.loads((Path(__file__).parent / "vectors.json").read_text("utf-8"))
 BY_ID = {each["id"]: each for each in VECTORS["vectors"] + VECTORS["not_read"]}
@@ -199,6 +212,17 @@ def test_a_long_message_in_pieces() -> None:
     assert [each.command for each in messages(*pieces)] == [257, 277]
 
 
+def test_an_object_that_is_too_long() -> None:
+    """Only the rest of its own message cannot be read."""
+    odd = b"\1\x05\4\0\x0b" + bytes.fromhex("0102 0001 ff  0504 000a 3e01")
+    found = messages(odd + frame(0x0504, (0x0504, b"\x32")))
+    assert [each.objects for each in found] == [
+        [(0x0102, b"\xff"), (Item.UNREADABLE, b"")],
+        [(0x0504, b"\x32")],
+    ]
+    assert [each.has(Item.UNREADABLE) for each in found] == [True, False]
+
+
 def test_what_comes_after_the_last_object() -> None:
     """Up to three bytes have been seen there. They say nothing."""
     whole = b"\1\x01\x05\0\x09" + bytes.fromhex("010700020032") + b"abc"
@@ -239,7 +263,9 @@ def test_count(vector: dict[str, Any]) -> None:
 def test_other_counts() -> None:
     assert read_count(Message(0x010F, [(0x0115, b"\0\x07" + bytes(5))])) == 7
     assert read_count(Message(0x010F, [(0x0115, b"\xff\xff" + bytes(5))])) == 0
-    assert read_count(Message(0x010F, [])) == 0
+    # This is not the same as none.
+    assert read_count(Message(0x010F, [])) is None
+    assert read_count(Message(0x010F, [(0x0115, b"")])) is None
 
 
 # Signing in
@@ -247,7 +273,8 @@ def test_other_counts() -> None:
 
 def test_keys() -> None:
     assert Key.parse(KEY) == (KEY, KEY)
-    assert Key.parse(f"{KEY}:{OTHER_KEY}") == (KEY, OTHER_KEY)
+    for between in (":", ": ", " :", " : ", ":\n"):
+        assert Key.parse(f"{KEY}{between}{OTHER_KEY}") == (KEY, OTHER_KEY)
     assert Key.parse("!" * 31 + "~") is not None
     for wrong in (
         "",
@@ -257,6 +284,7 @@ def test_keys() -> None:
         KEY.replace("0", "é"),
         f"{KEY}:",
         f"{KEY}:{OTHER_KEY}0",
+        f"{KEY} {OTHER_KEY}",
         f"{KEY}\n",
     ):
         assert Key.parse(wrong) is None, wrong
@@ -319,16 +347,40 @@ def test_firmware(vector: dict[str, Any]) -> None:
 @pytest.mark.parametrize("vector", vectors(MOVEMENT))
 def test_days_and_nights(vector: dict[str, Any]) -> None:
     # Whatever came twice counts once: a window is known by its start.
-    windows = {each.start: each for each in read_windows(objects(vector))}
+    windows = read_windows(objects(vector))
     assert [windows[start] for start in sorted(windows)] == [
         Window(*each) for each in vector["means"]
     ]
 
 
+def window(*found: tuple[int, str]) -> Objects:
+    """Return a record of what a watch counted."""
+    return [(0x0601, NOW.to_bytes(4)), *((i, bytes.fromhex(v)) for i, v in found)]
+
+
+def test_the_calories_come_in_one_of_two_forms() -> None:
+    """Which one, depends on what the watch knows of its owner."""
+    for forms in ([0x060A], [0x0608], [0x0608, 0x060A]):
+        found = window(*((item, "00f50122") for item in forms))
+        assert read_windows(found) == {NOW: Window(NOW, calories=2.45)}
+
+
+def test_records_that_begin_at_the_same_time() -> None:
+    """A workout is in the list, too, and may begin together with a minute."""
+    minute = window((0x0602, "003c"), (0x0603, "0064" + "00001388" + "00" * 8))
+    asleep = window((0x0602, "003c"), (0x0607, "0002"))
+    workout = window((0x0602, "0708"))
+    walked = Window(NOW, 60, 100, 0.05)
+    assert read_windows(minute + workout) == {NOW: walked}
+    assert read_windows(workout + minute) == {NOW: walked}
+    assert read_windows(minute + asleep) == {NOW: walked._replace(level=2)}
+    assert read_windows(workout) == {NOW: Window(NOW, 1800)}
+
+
 @pytest.mark.parametrize("vector", vectors(*(set(STREAMS) - {MOVEMENT})))
 def test_what_was_measured(vector: dict[str, Any]) -> None:
     expected = {int(at): value for at, value in vector["means"].items()}
-    assert read_values(vector["read_as"], objects(vector)) == expected
+    assert read_values(vector["read_as"], objects(vector))[0] == expected
 
 
 @pytest.mark.parametrize(
@@ -337,28 +389,55 @@ def test_what_was_measured(vector: dict[str, Any]) -> None:
         ("heart_rate", 0x0929, "00040000"),
         ("heart_rate", 0x0929, ""),
         ("blood_oxygen", 0x0995, "0000005a0000"),
-        ("blood_oxygen", 0x0995, "03e9005a0000"),
         ("blood_oxygen", 0x0995, "03c1005a0001"),
         ("body_temperature", 0x09C6, "000200000000"),
         ("body_temperature", 0x09C6, "00020000"),
         ("heart_rate_variability", 0x09D8, "3a0029000048"),
         ("heart_rate_variability", 0x09D8, "3a00290023"),
         ("respiratory_rate", 0x09D9, "0000"),
-        ("respiratory_rate", 0x09D9, "00c8"),
     ],
 )
 def test_no_measurement(stream: str, item: int, data: str) -> None:
-    found = [(0x0601, NOW.to_bytes(4)), (item, bytes.fromhex(data))]
-    assert read_values(stream, found) == {}
+    assert read_values(stream, window((item, data))) == ({}, 0)
+
+
+@pytest.mark.parametrize(
+    ("record", "lowest", "highest"),
+    [
+        (heart_rate, 20, 250),
+        (blood_oxygen, 50, 100),
+        (temperature, 30, 45),
+        (variability, 1, 500),
+        (breathing, 4, 60),
+    ],
+)
+def test_what_no_body_has_is_counted_and_left_out(
+    record: Any, lowest: float, highest: float
+) -> None:
+    ((_, ((_, _), _, (item, _))),) = [record(NOW, lowest)]
+    stream = next(name for name, (each, *_) in _VALUES.items() if each == item)
+    for value in (lowest, highest):
+        assert read_values(stream, record(NOW, value)[1]) == ({NOW: value}, 0)
+    step = 0.1 if stream in ("blood_oxygen", "body_temperature") else 1
+    for value in (lowest - step, highest + step):
+        # Except for 0, which stands for no measurement
+        assert read_values(stream, record(NOW, value)[1]) == ({}, int(value > 0))
 
 
 def test_records_without_a_start_are_dropped() -> None:
     rate = (0x0929, b"\x3e\4\0\0")
-    assert read_values("heart_rate", [rate]) == {}
-    assert read_values("heart_rate", [(0x0601, bytes(4)), rate]) == {}
+    assert read_values("heart_rate", [rate]) == ({}, 0)
+    assert read_values("heart_rate", [(0x0601, bytes(4)), rate]) == ({}, 0)
     # A depth of sleep that nobody has described
-    asleep = [(0x0601, NOW.to_bytes(4)), (0x0607, b"\0\x04")]
-    assert read_windows(asleep) == [Window(NOW)]
+    assert read_windows(window((0x0607, "0004"))) == {NOW: Window(NOW)}
+
+
+def test_a_record_with_a_part_that_cannot_be_read() -> None:
+    """The rest of it could be wrong. What comes after it may have another start."""
+    before, damaged, after = (heart_rate(NOW + i, 60 + i)[1] for i in range(3))
+    odd = (int(Item.UNREADABLE), b"")
+    found = [*before, *damaged, odd, *damaged[1:], *after]
+    assert read_values("heart_rate", found) == ({NOW: 60, NOW + 2: 62}, 0)
 
 
 # The readings of a cuff
@@ -407,6 +486,40 @@ def test_readings_without_a_pulse_and_with_odd_numbers() -> None:
     ((reading,), unreadable) = read_readings([head, *values])
     assert reading == (NOW, 7001, 123.45, 80, None)
     assert unreadable == 0
+
+
+@pytest.mark.parametrize(
+    ("systolic", "diastolic", "good"),
+    [
+        (300, 20, True),
+        (301, 80, False),
+        (120, 19, False),
+        (80, 80, False),
+        (80, 120, False),
+        (2**31 - 1, 80, False),
+    ],
+)
+def test_a_blood_pressure_that_nobody_has(
+    systolic: int, diastolic: int, good: bool
+) -> None:
+    readings, wrong = read_readings(group(Taken(NOW, 1, systolic, diastolic, 60)))
+    assert (len(readings), wrong) == (good, not good)
+
+
+def test_a_pulse_that_nobody_has() -> None:
+    for pulse, shown in ((19, None), (20, 20), (250, 250), (251, None)):
+        ((reading,), wrong) = read_readings(group(Taken(NOW, 1, 120, 80, pulse)))
+        assert (reading.pulse, wrong) == (shown, 0)
+
+
+def test_a_reading_that_cannot_be_read() -> None:
+    """What comes after it in the same message may be a part of it."""
+    one, two = (group(Taken(NOW + i, 1, 120 + i, 80, 60)) for i in range(2))
+    odd = (int(Item.UNREADABLE), b"")
+    readings, wrong = read_readings([*one[:3], odd, *two])
+    assert [each[2:] for each in readings] == [(120, 80, None), (121, 80, 60)]
+    assert wrong == 1
+    assert read_readings([odd, *one[1:]]) == ([], 1)
 
 
 def test_a_list_that_broke_off() -> None:

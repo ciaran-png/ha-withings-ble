@@ -7,7 +7,13 @@ from homeassistant.core import HomeAssistant
 
 from .beacon import parse_beacon
 from .const import CONF_MODEL, PLATFORMS
-from .coordinator import WithingsConfigEntry, WithingsCoordinator, storage
+from .coordinator import (
+    ISSUES,
+    WithingsConfigEntry,
+    WithingsCoordinator,
+    async_settle,
+    storage,
+)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: WithingsConfigEntry) -> bool:
@@ -33,6 +39,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: WithingsConfigEntry) ->
 async def async_remove_entry(hass: HomeAssistant, entry: WithingsConfigEntry) -> None:
     """Forget the device, and let it be found again."""
     await storage(hass, str(entry.unique_id)).async_remove()
+    async_settle(hass, entry, ISSUES)
     for info in list(bluetooth.async_discovered_service_info(hass)):
         beacon = parse_beacon(info)
         if beacon and beacon.kind == entry.data[CONF_MODEL]:

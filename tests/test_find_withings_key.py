@@ -1,6 +1,7 @@
 """The key finder, on made-up backups."""
 
 import ast
+from collections.abc import Callable
 from datetime import datetime
 import hashlib
 import importlib.util
@@ -302,6 +303,85 @@ def test_the_newest_backup_with_a_key_is_used(
     assert code == 0
     assert KEY in out
     assert CUFF_KEY not in out
+
+
+def without_the_key_bag(backup: Path) -> None:
+    """Take out what opens an encrypted backup."""
+    about = plistlib.loads((backup / "Manifest.plist").read_bytes())
+    del about["BackupKeyBag"]
+    (backup / "Manifest.plist").write_bytes(plistlib.dumps(about))
+
+
+def without_its_files(backup: Path) -> None:
+    """Take out everything that the index lists."""
+    for file in backup.glob("??/*"):
+        file.unlink()
+
+
+def with_junk(name: str, junk: bytes) -> Callable[[Path], None]:
+    """Return what writes junk over files of a backup."""
+
+    def write(backup: Path) -> None:
+        for file in backup.glob(name):
+            seconds = file.stat().st_mtime
+            file.write_bytes(junk)
+            os.utime(file, (seconds, seconds))
+
+    return write
+
+
+@pytest.mark.parametrize("newest", [False, True])
+@pytest.mark.parametrize(
+    ("damage", "password"),
+    [
+        (with_junk("Manifest.plist", b""), None),
+        (with_junk("Manifest.plist", b"bplist00junk"), None),
+        (with_junk("Manifest.plist", b"<?xml version='1.0'?><plist>"), None),
+        (with_junk("Info.plist", b"junk"), None),
+        (with_junk("Manifest.db", b"junk" * 100), None),
+        (with_junk("Manifest.db", b"junk" * 100), PASSWORD),
+        (with_junk("??/*", b"junk" * 100), None),
+        (with_junk("??/*", b"junk" * 100), PASSWORD),
+        (with_junk("??/*", b"junk" + bytes(9)), PASSWORD),
+        (without_the_key_bag, PASSWORD),
+        (without_its_files, None),
+        (without_its_files, PASSWORD),
+    ],
+)
+def test_a_damaged_backup_is_left_out(
+    tmp_path: Path,
+    terminal: Terminal,
+    damage: Callable[[Path], None],
+    password: str | None,
+    newest: bool,
+) -> None:
+    """Another one on the same computer can be all right."""
+    damaged = make_backup(tmp_path / "damaged", [CUFF], day=2, password=password)
+    damage(damaged)
+    terminal.passwords = [PASSWORD] * 2
+    code, out, err = terminal.run("--backup", tmp_path)
+    assert code == 1
+    assert out.count("This backup cannot be read: ") == 1
+    # It does not claim to know what is in there.
+    assert "no key" not in out + err
+    assert err.startswith("No backup was read")
+
+    make_backup(tmp_path / "good", [WATCH], day=1 if newest else 3)
+    terminal.show = "y"
+    code, out, err = terminal.run("--backup", tmp_path)
+    assert (code, err) == (0, "")
+    assert KEY in out
+    assert out.count("This backup cannot be read: ") == newest
+
+
+def test_a_backup_that_was_skipped(tmp_path: Path, terminal: Terminal) -> None:
+    """Nobody knows whether it has a key."""
+    make_backup(tmp_path / "phone", [WATCH], password=PASSWORD)
+    terminal.passwords = [""]
+    code, out, err = terminal.run("--backup", tmp_path)
+    assert code == 1
+    assert "no key" not in out + err
+    assert err.startswith("No backup was read")
 
 
 def test_what_to_do_when_there_is_no_key(tmp_path: Path, terminal: Terminal) -> None:

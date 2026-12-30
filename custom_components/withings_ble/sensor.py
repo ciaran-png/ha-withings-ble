@@ -25,7 +25,7 @@ from homeassistant.util import dt as dt_util
 from .const import DAY_UNITS, NIGHT_UNITS, READING_UNITS, STREAM_UNITS
 from .coordinator import WithingsConfigEntry, WithingsCoordinator
 from .entity import WithingsEntity
-from .protocol import Kind, Reading
+from .protocol import MOVEMENT, Kind, Reading
 
 PARALLEL_UPDATES = 0
 
@@ -38,6 +38,8 @@ class WithingsSensorDescription(SensorEntityDescription):
 
     value: Callable[[WithingsCoordinator], Value]
     attributes: Callable[[WithingsCoordinator], dict[str, Any] | None] = lambda _: None
+    # The list of a watch that it is from
+    stream: str | None = None
     # What says when a watch was read stays when it is not read any more.
     always_available: bool = False
     # It only appears once there is a value.
@@ -69,6 +71,7 @@ def _latest(
         suggested_display_precision=precision,
         value=value,
         attributes=attributes,
+        stream=key,
     )
 
 
@@ -83,6 +86,7 @@ def _today(
         native_unit_of_measurement=DAY_UNITS[key],
         suggested_display_precision=precision,
         value=lambda coordinator: coordinator.today.get(key),
+        stream=MOVEMENT,
     )
 
 
@@ -107,6 +111,7 @@ def _night(
         attributes=lambda coordinator: (
             {"night": coordinator.data.night[0]} if coordinator.data.night else None
         ),
+        stream=MOVEMENT,
         optional=True,
     )
 
@@ -140,11 +145,6 @@ def _last_reading(coordinator: WithingsCoordinator) -> Reading | None:
     return readings[max(readings)] if readings else None
 
 
-def _newest(coordinator: WithingsCoordinator) -> datetime | None:
-    latest = coordinator.data.latest.values()
-    return _time(max([coordinator.data.until, *(at for at, _ in latest)]))
-
-
 WATCH = (
     _latest("heart_rate"),
     _latest("heart_rate_variability"),
@@ -162,7 +162,7 @@ WATCH = (
         translation_key="newest_measurement",
         device_class=SensorDeviceClass.TIMESTAMP,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value=_newest,
+        value=lambda coordinator: _time(coordinator.data.newest),
         always_available=True,
     ),
 )
@@ -232,8 +232,11 @@ class WithingsSensor(WithingsEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Return whether a watch was read in the last days."""
-        return self.entity_description.always_available or not self.coordinator.overdue
+        """Return whether a watch has told this in the last days."""
+        description = self.entity_description
+        return description.always_available or not self.coordinator.overdue(
+            description.stream
+        )
 
     @property
     def native_value(self) -> Value:

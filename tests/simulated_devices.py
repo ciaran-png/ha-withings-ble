@@ -125,10 +125,11 @@ class SimulatedDevice:
     set_up: bool = True
     uuids: tuple[str, ...] = ()
 
-    # How many hellos it does not hear
-    deaf: int = 0
-    # Answers nothing at all, or does not even take a message
+    # How many seconds it takes to answer a hello
+    slow: float = 0
+    # Answers nothing at all, or not these questions, or does not take a message
     silent: bool = False
+    mute: tuple[str, ...] = ()
     hangs: bool = False
     # Accepts every key, but cannot prove that it has one itself
     pretends: bool = False
@@ -195,6 +196,10 @@ class SimulatedDevice:
         answers = self._refusal(name, message)
         if answers is None:
             answers = getattr(self, f"_say_{name}", self._say_list)(message)
+        if name == "hello" and self.slow:
+            # Its number is made up when it hears the hello.
+            answers = list(answers)
+            await asyncio.sleep(self.slow)
         for answer in answers:
             await asyncio.sleep(0)
             if self.stops_after is not None and self._sent >= self.stops_after:
@@ -221,7 +226,7 @@ class SimulatedDevice:
     def _refusal(self, name: str, message: bytes) -> list[bytes] | None:
         """Return what it says instead of an answer. None: it answers."""
         command = int.from_bytes(message[1:3])
-        if self.silent:
+        if self.silent or name in self.mute:
             return []
         if name in self.refuses:
             code, often = self.refuses[name]
@@ -235,15 +240,12 @@ class SimulatedDevice:
         return None
 
     def _say_hello(self, _message: bytes) -> Iterator[bytes]:
-        if self.deaf:
-            self.deaf -= 1
-            return
         if self.asks:
             yield frame(0x4141)
         if not self.set_up:
             yield frame(0x0101, (0x0101, self._identity()), (0x012C, b"\0"))
             return
-        self._number = bytes((len(self.received),)) * 16
+        self._number = len(self.received).to_bytes(16)
         yield frame(0x0128, (0x0122, text(self.mac) + b"\x10" + self._number))
 
     def _say_proof(self, message: bytes) -> Iterator[bytes]:
@@ -288,7 +290,8 @@ class SimulatedWatch(SimulatedDevice):
     records: dict[str, list[Record]] = field(default_factory=dict)
     # How many records go into one message
     batch: int = 12
-    # Says in each message what it is about
+    # Says in each message what it is about. Nobody has shown that for the lists
+    # that have a command of their own.
     labels: bool = False
     # Sends a message of another list first
     mixes: bool = False
@@ -312,7 +315,8 @@ class SimulatedWatch(SimulatedDevice):
         if self.mixes and command == 0x0978:
             other = (0x0515, (99).to_bytes(4)), *measured(start, 0x09D9, b"\0\x63")[1]
             yield frame(command, *other, (0x0100, b""))
-        label = [(0x0515, message[-4:])] if self.labels and command == 0x0978 else []
+        number = message[-4:] if command == 0x0978 else (1).to_bytes(4)
+        label = [(0x0515, number)] if self.labels else []
         records = sorted(self.records.get(name, []), key=lambda record: record[0])
         found = [objects for at, objects in records if at >= start]
         for some in batched(found, self.batch, strict=False):

@@ -9,6 +9,7 @@ import pytest
 
 from custom_components.withings_ble.protocol import Item, Key, Kind, Objects
 from custom_components.withings_ble.session import (
+    GREETING,
     DeviceError,
     KeyRefusedError,
     NoAnswerError,
@@ -133,16 +134,38 @@ async def test_a_refusal_that_is_not_about_the_key() -> None:
     assert error.value.code == -1
 
 
-async def test_hello_is_said_three_times() -> None:
-    device = SimulatedWatch(deaf=2)
-    await connect(device).sign_in()
-    assert asked(device) == ["hello"] * 3 + ["proof"]
-    device = SimulatedWatch(deaf=3)
+@pytest.mark.usefixtures("impatient")
+async def test_hello_is_said_once() -> None:
+    device = SimulatedWatch(silent=True)
     with pytest.raises(NoAnswerError):
         await connect(device).sign_in()
-    assert asked(device) == ["hello"] * 3
+    assert asked(device) == ["hello"]
 
 
+@pytest.mark.parametrize("seconds", [6, 15])
+async def test_a_device_that_takes_its_time(seconds: int) -> None:
+    """The proof is for the number that came, so the right key is not refused.
+
+    A hundredth of the time is enough here.
+    """
+    device = SimulatedWatch(slow=seconds / 100)
+    with patch("custom_components.withings_ble.session.GREETING", GREETING / 100):
+        await connect(device).sign_in()
+    assert asked(device) == ["hello", "proof"]
+
+
+async def test_a_proof_that_cannot_be_read() -> None:
+    """This says nothing about the key."""
+    device = SimulatedWatch()
+    session = connect(device)
+    device._say_proof = lambda _: iter(  # type: ignore[method-assign]
+        [b"\1\1\1\0\7" + bytes.fromhex("0101 0009 000100")]
+    )
+    with pytest.raises(NotReachedError, match="cannot be read"):
+        await session.sign_in()
+
+
+@pytest.mark.usefixtures("impatient")
 async def test_a_device_that_takes_no_message() -> None:
     device = SimulatedWatch(hangs=True)
     with pytest.raises(NotReachedError, match="did not take"):
@@ -206,6 +229,15 @@ async def test_a_busy_device_is_asked_once_more() -> None:
     assert asked(device).count("heart_rate") == 4
 
 
+@pytest.mark.usefixtures("impatient")
+async def test_what_is_nice_to_know_does_not_end_a_visit() -> None:
+    session = connect(SimulatedCuff(mute=("battery",), refuses={"count": (-3, 1)}))
+    await session.sign_in()
+    assert await session.count() is None
+    assert await session.battery() is None
+    assert await session.count() == 0
+
+
 async def test_an_unknown_question_is_not_repeated() -> None:
     device = watch(refuses={"heart_rate": (-3, 1)})
     session = connect(device)
@@ -230,6 +262,7 @@ async def test_a_refusal_of_something_else_does_not_count() -> None:
     assert len(starts(await read(session))) == 30
 
 
+@pytest.mark.usefixtures("impatient")
 @pytest.mark.parametrize(
     ("more", "error"),
     [
@@ -247,6 +280,23 @@ async def test_a_list_that_breaks_off(
     with pytest.raises(error):
         await session.read("heart_rate", found, START)
     assert len(starts(found)) == 24
+
+
+async def test_a_message_that_cannot_be_read() -> None:
+    """The ones before it and after it can."""
+    device = watch(batch=10)
+    session = connect(device)
+    await session.sign_in()
+
+    def answers(message: bytes) -> list[bytes]:
+        first, second, *rest = device._say_list(message)
+        return [first, second[:7] + b"\xff" + second[8:], *rest]
+
+    device._say_heart_rate = answers  # type: ignore[attr-defined]
+    found = await read(session)
+    assert starts(found) == [i * 60 for i in range(30) if not 10 <= i < 20]
+    assert sum(item == Item.UNREADABLE for item, _ in found) == 1
+    assert await session.battery() == 62
 
 
 async def test_a_leftover_is_not_taken_for_an_answer() -> None:

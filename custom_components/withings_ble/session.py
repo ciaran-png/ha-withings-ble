@@ -41,9 +41,9 @@ from .protocol import (
 
 # Seconds
 ANSWER = 10
-# A watch may miss the first words after it was connected.
-GREETING = 5
-GREETINGS = 3
+# Hello is said once: each time, a device makes up a new number to say something
+# about, and an answer that comes late would not tell for which one it is.
+GREETING = 20
 GOODBYE = 2
 # How long to wait before a device that is busy is asked once more
 PATIENCE = 5
@@ -54,6 +54,12 @@ class DeviceError(Exception):
 
     # Under this name, strings.json has what to tell the owner.
     reason = "not_reached"
+
+
+class UnexpectedError(DeviceError):
+    """Something went wrong in here. The log says what."""
+
+    reason = "unknown"
 
 
 class NotReachedError(DeviceError):
@@ -98,8 +104,6 @@ class RefusedError(DeviceError):
     """The device does not answer a question. It may answer the next one."""
 
     BUSY = -2
-    # This firmware does not know the question, or not in this form.
-    UNKNOWN = (-3, -8, -9)
     NOT_SIGNED_IN = (-5, -6)
 
     def __init__(self, code: int) -> None:
@@ -152,8 +156,9 @@ class Session:
         no proof. What it is asked to prove is made up only after its own
         challenge came, so it cannot have Home Assistant do that for it.
         """
-        greeting = await self._greet()
+        greeting = await self._ask("hello", replies=(CHALLENGE, HELLO), limit=GREETING)
         if greeting.command == HELLO:
+            # It greets back, and asks for no key.
             raise SetupModeError
         try:
             address, theirs = read_challenge(greeting)
@@ -175,26 +180,32 @@ class Session:
             if err.code in RefusedError.NOT_SIGNED_IN:
                 raise KeyRefusedError(str(err)) from err
             raise
+        if identity.has(Item.UNREADABLE):
+            raise NotReachedError("the proof cannot be read")
         if not is_proof(identity, prove(ours, address, self._key)):
             raise UnprovenError("the device did not prove that it has the key")
         self.firmware = read_firmware(identity)
         return mac
 
     async def battery(self) -> int | None:
-        """Return the charge in percent."""
-        return read_battery(await self._ask("battery"))
+        """Return the charge in percent, if the device tells it."""
+        with suppress(NoAnswerError, RefusedError):
+            return read_battery(await self._ask("battery"))
+        return None
 
-    async def count(self) -> int:
-        """Return how many readings a cuff has."""
-        return read_count(await self._ask("count"))
+    async def count(self) -> int | None:
+        """Return how many readings a cuff has, if it tells that."""
+        with suppress(NoAnswerError, RefusedError):
+            return read_count(await self._ask("count"))
+        return None
 
     async def read(self, name: str, found: Objects, *contents: bytes) -> None:
         """Ask for a list, and add what comes to ``found`` until the list ends.
 
         A device that is busy is asked once more.
         """
-        # Several questions have the same command, and differ in their last number.
-        number = SENT[self._kind][name].replace(" ", "")[-8:]
+        # Four questions have the same command, and differ in their last number.
+        _, _, number = SENT[self._kind][name].partition("0515 0004 ")
         try:
             answer = await self._ask(name, *contents)
         except RefusedError as err:
@@ -203,9 +214,9 @@ class Session:
             await asyncio.sleep(PATIENCE)
             answer = await self._ask(name, *contents)
         while True:
-            if answer.get(Item.STREAM).hex() in ("", number):
+            if not number or answer.get(Item.STREAM).hex() in ("", number):
                 found += answer.objects
-                if any(item == Item.END for item, _ in answer.objects):
+                if answer.has(Item.END):
                     return
             answer = await self._answer(answer.command, (answer.command,))
 
@@ -216,18 +227,6 @@ class Session:
                 await self._ask("goodbye")
 
     # How it is asked
-
-    async def _greet(self) -> Message:
-        """Say hello until the device has heard it.
-
-        In the set-up mode it greets back. Else it asks for the key.
-        """
-        for _ in range(GREETINGS):
-            with suppress(NoAnswerError):
-                return await self._ask(
-                    "hello", replies=(CHALLENGE, HELLO), limit=GREETING
-                )
-        raise NoAnswerError("the device did not answer")
 
     async def _ask(
         self,

@@ -5,6 +5,7 @@ the demo make sense and the sums in the tests can be checked.
 """
 
 from datetime import datetime, timedelta, tzinfo
+from itertools import pairwise
 from math import cos, pi
 import random
 
@@ -22,6 +23,8 @@ from .simulated_devices import (
 
 MINUTE, HOUR = 60, 3600
 AWAKE, LIGHT, DEEP, REM = range(4)
+# How long it takes to fall asleep
+IN_BED = 9 * MINUTE
 # The numbers that the cuff has for two people
 ONE, TWO = 1001, 1002
 
@@ -42,12 +45,16 @@ def believable_watch(
     today = datetime.fromtimestamp(now, zone).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
-    for ago in range(days, -1, -1):
+    nights = []
+    # The last one is the next night. It says how long today will be.
+    for ago in range(days, -2, -1):
         midnight = int((today - timedelta(days=ago)).timestamp())
         asleep = midnight + chance.randint(-55, 25) * MINUTE
         up = midnight + chance.randint(6 * 60 + 25, 7 * 60 + 40) * MINUTE
+        nights.append((asleep, up))
+    for (asleep, up), (asleep_again, _) in pairwise(nights):
         _night(records, asleep, up, chance)
-        _day(records, up, midnight + 23 * HOUR, chance)
+        _day(records, up, asleep_again - IN_BED, chance)
     for name, found in records.items():
         # Nothing is written down before it is over.
         records[name] = [
@@ -63,7 +70,7 @@ def _night(
 ) -> None:
     """Write down a night: cycles with less and less deep sleep."""
     movement = records["movement"]
-    movement.append(slept(asleep - 9 * MINUTE, 9 * MINUTE, AWAKE))
+    movement.append(slept(asleep - IN_BED, IN_BED, AWAKE))
     at, cycle = asleep, 0
     while at < up:
         for depth, minutes in (
@@ -78,13 +85,14 @@ def _night(
                 movement.append(slept(at, seconds, depth))
                 at += seconds
         cycle += 1
-    calm = chance.uniform(49, 54)
+    # Some nights are better than others.
+    calm, rested = chance.uniform(49, 54), chance.uniform(36, 54)
     for at in range(asleep, up, 10 * MINUTE):
         # The heart is slowest some hours into the night.
         share = (at - asleep) / (up - asleep)
         rate = calm + 6 * abs(share - 0.6) + chance.uniform(-1.6, 1.6)
         records["heart_rate"].append(heart_rate(at, round(rate)))
-        rmssd = 46 + 12 * share + chance.uniform(-9, 9)
+        rmssd = rested + 12 * share + chance.uniform(-9, 9)
         records["heart_rate_variability"].append(variability(at, round(rmssd)))
         records["respiratory_rate"].append(
             breathing(at, chance.choice((13, 14, 14, 15)))

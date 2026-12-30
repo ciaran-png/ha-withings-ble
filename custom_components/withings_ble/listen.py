@@ -86,10 +86,8 @@ class Listener:
         beacon = parse_beacon(info)
         if beacon is None or beacon.kind is not self._kind:
             return False
-        # A device that nobody can connect to is of no use.
-        if info.connectable or bluetooth.async_address_present(
-            self._hass, info.address, connectable=True
-        ):
+        # How well a proxy hears it that only listens says nothing about the others.
+        if info.connectable:
             self._heard(info, beacon, self._live)
         return True
 

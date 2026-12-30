@@ -321,6 +321,74 @@ async def test_the_readings_of_a_cuff(
     assert await written(hass, cuff) == expected
 
 
+async def test_two_readings_in_a_row(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    cuff: SimulatedCuff,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    """Both are there, although the app takes them away soon after."""
+    first = clock.at(10)
+    cuff.readings = [Taken(first, 1001, 150, 90, 60)]
+    await set_up(cuff)
+    clock.forward(30)
+    await visit(hass, adapter, cuff)
+    cuff.readings.append(Taken(first + 90, 1001, 131, 81, 61))
+    clock.forward(70)
+    await visit(hass, adapter, cuff)
+    clock.forward(DAY)
+    cuff.readings = [Taken(first + DAY, 1001, 125, 80, 62)]
+    await visit(hass, adapter, cuff)
+    rows = await written(hass, cuff)
+    assert rows["systolic_blood_pressure_1"] == {
+        first: (140.5, 131, 150),
+        first + DAY: (125, 125, 125),
+    }
+
+
+async def test_a_cuff_that_is_added_again(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    cuff: SimulatedCuff,
+    set_up: SetUp,
+    clock: Clock,
+) -> None:
+    """Nobody goes on with the history of somebody else."""
+    one, other = 1001, 1002
+    first = clock.at(7)
+    cuff.readings = [
+        Taken(first, one, 110, 70, 60),
+        Taken(first + 60, other, 160, 95, 80),
+    ]
+    entry = await set_up(cuff)
+    await visit(hass, adapter, cuff)
+    before = await written(hass, cuff)
+    assert before["systolic_blood_pressure_2"] == {first: (160, 160, 160)}
+
+    # The one who was the second is the first to use it now.
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    clock.forward(DAY)
+    cuff.readings = [Taken(first + DAY, other, 162, 96, 81)]
+    entry = await set_up(cuff)
+    await visit(hass, adapter, cuff)
+    state = hass.states.get("sensor.bpm_connect_systolic_blood_pressure")
+    assert state
+    assert state.attributes["person"] == "3"
+    # It stays like this after a restart.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    clock.forward(DAY)
+    cuff.readings = [Taken(first + 2 * DAY, one, 112, 71, 61)]
+    await visit(hass, adapter, cuff)
+    rows = await written(hass, cuff)
+    assert {name: rows[name] for name in before} == before
+    assert rows["systolic_blood_pressure_3"] == {first + DAY: (162, 162, 162)}
+    assert rows["systolic_blood_pressure_4"] == {first + 2 * DAY: (112, 112, 112)}
+
+
 async def test_a_fortnight_of_readings(
     recorder_mock: Recorder,
     hass: HomeAssistant,

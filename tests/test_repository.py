@@ -177,7 +177,7 @@ def test_the_key_page_explains_what_the_key_finder_says() -> None:
     tool = (ROOT / "tools" / "find_withings_key.py").read_text("utf-8")
     table = re.findall(r"^\| ([^|]+) \|", page, re.MULTILINE)
     assert table[:2] == ["It says", "---"]
-    assert len(table) == 6
+    assert len(table) == 7
     for message in table[2:]:
         assert message in " ".join(tool.split()), message
 

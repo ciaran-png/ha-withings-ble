@@ -26,7 +26,7 @@ over Bluetooth at home. You can have both.
 
 ## How well is it tested?
 
-**Version 0.1.0 has not been tried with a real watch or cuff yet.** It is built
+**Version 0.1.1 has not been tried with a real watch or cuff yet.** It is built
 on what other projects found out about these devices, see [Credits](#credits).
 The tests run it against a simulated watch and a simulated cuff, on Home
 Assistant 2026.10.4 and 2026.12.3.
@@ -76,7 +76,7 @@ welcome, whether it works or not.
 | Deep sleep, Light sleep, REM sleep, Awake | As the watch itself sorted the night |
 | Battery | The charge when the watch was last read |
 | Nearby | Whether Home Assistant heard the watch in the last 15 minutes |
-| Last read, Newest measurement | When the watch was last read to the end, and how recent its data is |
+| Last read, Newest measurement | When the watch was last read, and how recent its data is |
 
 The button **Read now** reads the watch without waiting for the next time.
 
@@ -84,9 +84,10 @@ The values in the first two lines have the attribute `measured_at`: they can be
 some hours old when they arrive. The sensors for a night have the attribute
 `night`, the day on which you woke up, and appear once a whole night was read.
 
-A sensor stays unknown if the watch has nothing for it. If the watch was not
-read for three days, its values become unavailable, and Home Assistant tells you
-under **Settings > Repairs**.
+A sensor stays unknown if the watch has nothing for it. It becomes unavailable
+if the watch did not answer that question for three days. If the watch was not
+read at all for three days, or was read and had nothing new, Home Assistant
+tells you under **Settings > Repairs**.
 
 ### Cuff
 
@@ -95,20 +96,38 @@ under **Settings > Repairs**.
 | Systolic blood pressure, Diastolic blood pressure, Pulse | The last reading. All three belong to the same one |
 | Last measurement | When it was taken |
 | Battery | The charge when the cuff was last read |
-| Last read | When the cuff was last read to the end |
+| Last read | When the cuff was last read |
 
 The values have the attributes `measured_at` and `person`. The cuff knows people
 by numbers. Home Assistant calls them 1, 2 and so on, in the order in which they
 appear, or `guest`. If the cuff does not say whose reading it is, `person` is
-empty.
+empty. If you delete the cuff and add it again, everybody gets a new number: the
+old graphs stay, and nobody can tell any more who was who.
 
-To have something happen when a reading arrives, use **Last measurement** as the
-trigger of an automation. The other values are up to date at that moment.
+A cuff does not say whether it has a new reading. Home Assistant reads it as
+soon as it hears it, and once more after one minute, two, four and so on, up to
+every four hours, for as long as it can be heard. A new reading starts this
+over. If the cuff falls asleep first, the reading comes the next time you use
+it.
 
-Not every reading arrives at once. Home Assistant connects to the cuff at most
-once in five minutes. If the cuff had more readings at each of three visits in a
-row, it also leaves the cuff to the phone once. What is still in the cuff comes
-with the next visit.
+To have something happen after a reading, use **Last measurement** as the
+trigger of an automation. Blood pressure and pulse are up to date at that
+moment. The sensor is also unavailable for a moment when Home Assistant starts,
+so leave that out. In YAML:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: sensor.bpm_connect_last_measurement
+    not_from: unavailable
+    not_to: [unavailable, unknown]
+actions:
+  - action: persistent_notification.create
+    data:
+      message: >-
+        {{ states("sensor.bpm_connect_systolic_blood_pressure") }} /
+        {{ states("sensor.bpm_connect_diastolic_blood_pressure") }}
+```
 
 ### Graphs with the right times
 
@@ -128,7 +147,8 @@ device:
 - By the night: time asleep, deep, light and REM sleep, and awake.
 
 The names end in "per day" or "per night" for the last two. Choose **Day** as
-the period for them. Temperatures are in °C there, and distances in km.
+the period for them. A day or a night of which the watch no longer has
+everything is left out. Temperatures are in °C there, and distances in km.
 
 The history of the sensors themselves only shows when a value was read.
 
@@ -199,7 +219,9 @@ Watches of other people can show up under **Discovered** too. Choose **Ignore**
 for those. Home Assistant then offers no other watch by itself. Choose **Add
 integration** for your own.
 
-There are no options. **Reconfigure** in the menu of the device takes a new key.
+There are no options. If a device has a new key, go to **Settings > Devices &
+services > Withings BLE**. Each device has two rows there. Choose
+**Reconfigure** in the three-dot menu of the upper one.
 
 ## Next to the Withings app
 
@@ -213,7 +235,7 @@ it, the phone waits.
 - If the watch announces that it wants to sync with the phone, Home Assistant
   waits for 10 minutes first.
 - If a read fails, Home Assistant waits for 15 minutes, then longer, up to four
-  hours.
+  hours. If the watch only leaves out a part, it is up to one hour.
 - [MitWit](https://github.com/sixhobbits/mitwit), an Android app that reads a
   ScanWatch 2 in a similar way, reports that the Withings app keeps working
   alongside it.
@@ -221,7 +243,8 @@ it, the phone waits.
   may do the same, so Home Assistant can miss a reading that the phone took
   first.
 - If something is missing in the app or the app no longer finds the device,
-  disable the integration in its menu and open the app again. Please report it.
+  choose **Disable** in the menu where **Reconfigure** is, and open the app
+  again. Please report it.
 
 ## What is sent to the device
 
@@ -273,29 +296,48 @@ the setup, a device with another address gets neither a proof nor a question.
 | The watch is not found | Put it next to the adapter or proxy, turn Bluetooth off on the phone for a few minutes, and press the button of the watch once. A proxy needs `active: true`. If that does not help, look for an update of the watch in the Withings app: older firmware announces itself in another way |
 | The key is not accepted | Use a backup that was made after the device was last added to the Withings app. If the key finder shows several keys, take the one of this device |
 | Values are old | Look at **Last read**. A watch is only read where Home Assistant hears it, so it helps to have a proxy where you spend the most time |
+| The watch is read, but nothing new arrives | Its clock may be wrong after its battery was empty. Open the Withings app once, with the watch close to the phone, and let it sync |
 | A value stays unknown | Some values only come after a night with the watch on. If one never appears, your watch may not measure it |
 | The cuff is not found | It may send its readings over Wi-Fi only. See [How well is it tested?](#how-well-is-it-tested) |
-| A blood pressure reading is missing | The phone may have taken it first. See [Next to the Withings app](#next-to-the-withings-app) |
+| A blood pressure reading is missing | The phone may have taken it first, or the cuff fell asleep too soon. See [Cuff](#cuff) and [Next to the Withings app](#next-to-the-withings-app) |
 
 If that does not help, please open an
 [issue](https://github.com/ciaran-png/ha-withings-ble/issues/new/choose):
 
 1. Go to **Settings > Devices & services > Withings BLE** and choose **Enable
-   debug logging** in the menu.
-2. Do what goes wrong, then turn debug logging off. Your browser downloads the
-   log.
+   debug logging** in the menu at the top.
+2. Do what goes wrong, then turn debug logging off and download the log.
 3. On the page of the device, choose **Download diagnostics**.
 
 The diagnostics are fit to be attached. The log is that of all of Home
 Assistant, so only copy the lines that mention `withings_ble`.
 
+If the setup fails, there is no such page yet. Go to **Settings > Tools >
+Actions**, choose **YAML mode**, enter this and choose **Perform action**:
+
+```yaml
+action: logger.set_level
+data:
+  custom_components.withings_ble: debug
+```
+
+Then try the setup again. The lines are in **Settings > System > Logs**: choose
+**Show raw logs** in the three-dot menu there. They say what Home Assistant
+heard and how far it got, without the key or an address.
+
 ## Remove
 
 Go to **Settings > Devices & services > Withings BLE** and choose **Delete** in
-the menu of the device. The key goes with it. The measurements stay in the
-long-term statistics. To delete them too, go to **Settings > Tools >
-Statistics** and search for the name of the device. On the device itself there
-is nothing to undo.
+the menu where **Reconfigure** is. The key goes with it. On the device itself
+there is nothing to undo.
+
+The measurements stay in the long-term statistics. To delete them too:
+
+1. Go to **Settings > Tools > Statistics** and search for the name of the
+   device.
+2. Choose the button to the left of the search field, **Enter selection mode**,
+   and select the rows.
+3. Choose **Delete selected statistics**.
 
 ## Development
 
@@ -308,8 +350,9 @@ python dev/demo.py 8765
 ```
 
 The last line starts a throwaway Home Assistant with a simulated watch and cuff
-on your own computer. It uses no Bluetooth and leaves nothing behind. If the
-frontend of Home Assistant is missing, it says which version to install.
+on your own computer. It uses no Bluetooth, and its folder is deleted when you
+stop it. If the frontend of Home Assistant is missing, it says which version to
+install.
 
 ## Credits
 

@@ -52,6 +52,7 @@ password is not kept.
 | There is no iPhone backup here | Make one first. If it is in another place, add `--backup` and the folder |
 | This computer does not let the terminal read the backups | On a Mac, open **System Settings > Privacy & Security > Full Disk Access**, turn on the terminal, and start it again. Turn it off again when you are done |
 | This password does not open the backup | It is the password of the backup, not the code of the phone |
+| This backup cannot be read | It is damaged, or was not finished. The key finder goes on with the next one. If there is no other, make a new one |
 | There is no key of a Withings device in this backup | Use a backup of the iPhone that has the Withings app |
 
 ## 3. Give the key to Home Assistant
@@ -65,9 +66,10 @@ Backups** in the window where you made it.
 ## A new key
 
 A device gets a new key when it is removed from the Withings app and added
-again. Make a new backup and run the key finder again. Then choose
-**Reconfigure** in the menu of the device in Home Assistant. Your entities and
-their history stay.
+again. Make a new backup and run the key finder again. In Home Assistant, go to
+**Settings > Devices & services > Withings BLE**. Each device has two rows
+there. Choose **Reconfigure** in the three-dot menu of the upper one. Your
+entities and their history stay.
 
 ## Android
 

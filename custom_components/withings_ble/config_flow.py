@@ -8,6 +8,7 @@ sleeps until the next blood pressure reading.
 import asyncio
 from collections.abc import Mapping
 from contextlib import nullcontext
+import logging
 import time
 from typing import Any
 
@@ -25,13 +26,14 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
 )
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
 
-from .beacon import Beacon, parse_beacon
+from .beacon import Beacon, describe, parse_beacon
 from .const import CONF_KEY, CONF_MODEL, DOMAIN, KEY_URL, NAMES
 from .coordinator import async_entry_of, storage
 from .listen import Listener, async_looking_closer
@@ -39,10 +41,10 @@ from .memory import Memory
 from .protocol import Key, Kind
 from .visit import async_visit
 
+_LOGGER = logging.getLogger(__name__)
+
 # Seconds. A watch may say nothing for minutes.
 PATIENCE = 180
-# How long to go on waiting after another device of this kind was heard
-OTHER = 30
 # How long after it was heard a device may still answer
 RECENT = {Kind.WATCH: 120, Kind.CUFF: 10}
 
@@ -67,6 +69,7 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Offer a device that was heard: once, however often its address changes."""
         if (beacon := parse_beacon(discovery_info)) is None:
+            _LOGGER.debug("Not supported: %s", describe([discovery_info]))
             return self.async_abort(reason="not_supported")
         self._kind = beacon.kind
         if async_entry_of(self.hass, beacon) or (
@@ -86,12 +89,9 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
         for flow in self._async_in_progress(
             include_uninitialized=True, match_context={"unique_id": card}
         ):
-            context = flow["context"]
-            if context["source"] != SOURCE_BLUETOOTH or context.get(
-                "dismiss_protected"
-            ):
+            if not _unopened(flow):
                 return self.async_abort(reason="already_in_progress")
-            # Not opened yet, and perhaps for an address that is gone
+            # Perhaps it is for an address that is gone.
             self.hass.config_entries.flow.async_abort(flow["flow_id"])
         await self.async_set_unique_id(card)
         self._abort_if_unique_id_configured()
@@ -154,12 +154,12 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
         error, self._error = self._error, None
         # A finished check comes here with an input that nobody made.
         if user_input and not error:
-            self._text = user_input[CONF_KEY].strip()
-            if not Key.parse(self._text):
+            if not (key := Key.parse(user_input[CONF_KEY].strip())):
                 error = "invalid_key"
-            elif self._kind is Kind.CUFF:
-                return await self.async_step_wait_cuff()
             else:
+                self._text = ":".join(dict.fromkeys(key))
+                if self._kind is Kind.CUFF:
+                    return await self.async_step_wait_cuff()
                 return await self.async_step_checking()
         return self.async_show_form(
             step_id=step_id,
@@ -207,19 +207,20 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
         """Try the key on the device."""
         name = self._kind.name.lower()
         if self._task is None:
-            self._task = self.hass.async_create_task(self._async_check())
+            self._task = self.hass.async_create_task(self._async_check(self._entry()))
         if not self._task.done():
             return self.async_show_progress(
                 step_id="checking",
                 progress_action=f"checking_{name}",
                 progress_task=self._task,
-                description_placeholders=self._placeholders(),
             )
         task, self._task = self._task, None
-        task.result()
+        if err := task.exception():
+            _LOGGER.error("Unexpected error while checking a key", exc_info=err)
+            self._error = "unknown"
         if self._error is None:
             return self.async_show_progress_done(next_step_id="finish")
-        if self._error in ("wrong_key", "other_device"):
+        if self._error in ("wrong_key", "no_match", "other_device"):
             return self.async_show_progress_done(next_step_id=self._key_step)
         return self.async_show_progress_done(next_step_id=f"wait_{name}")
 
@@ -229,9 +230,8 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
             self.source, "key"
         )
 
-    async def _async_check(self) -> None:
+    async def _async_check(self, entry: ConfigEntry | None) -> None:
         """Wait until the device is heard, visit it once, and read it."""
-        entry = self._entry()
         key = Key.parse(self._text)
         assert key
         async with (
@@ -240,7 +240,7 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
             else nullcontext(self._memory)
         ) as memory:
             mac = entry.unique_id if entry else None
-            if heard := await self._async_hear(key, mac):
+            if heard := await self._async_hear(key, entry):
                 info, beacon = heard
                 visit = await async_visit(
                     info.device, self._kind, key, memory, mac or beacon.mac
@@ -252,36 +252,45 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
 
     async def _async_hear(
-        self, key: Key, mac: str | None
+        self, key: Key, entry: ConfigEntry | None
     ) -> tuple[BluetoothServiceInfoBleak, Beacon] | None:
         """Wait for the device that has this key."""
         found: asyncio.Future[tuple[BluetoothServiceInfoBleak, Beacon]] = (
             self.hass.loop.create_future()
         )
         self._error = "not_heard"
+        mac = entry.unique_id if entry else None
+        logged = set()
 
         @callback
         def heard(info: BluetoothServiceInfoBleak, beacon: Beacon, live: bool) -> None:
             if found.done() or time.monotonic() - info.time > RECENT[self._kind]:
                 return
-            if beacon.fits(key, mac):
+            if fits := beacon.fits(key, mac):
                 found.set_result((info, beacon))
-            elif async_entry_of(self.hass, beacon) in (None, self._entry()):
-                # Most likely it is the right one after all, but not its key.
-                self._error = "wrong_key" if beacon.ready else "setup_mode"
-                limit.reschedule(min(limit.when() or 0, self.hass.loop.time() + OTHER))
+            elif async_entry_of(self.hass, beacon) not in (None, entry):
+                return
+            else:
+                # It may be somebody else's, so the right one may still come.
+                self._error = "no_match" if beacon.ready else "setup_mode"
+            result = "it has this key" if fits else self._error
+            if (info.address, result) not in logged:
+                logged.add((info.address, result))
+                _LOGGER.debug("Heard a %s: %s", NAMES[self._kind], result)
 
         try:
-            async with (
-                asyncio.timeout(PATIENCE) as limit,
-                async_looking_closer(self.hass),
-            ):
+            async with asyncio.timeout(PATIENCE), async_looking_closer(self.hass):
                 listener = Listener(self.hass, self._kind, heard)
                 try:
                     return await found
                 finally:
                     listener.async_stop()
         except TimeoutError:
+            _LOGGER.debug(
+                "Heard no %s with this key. In the air: %s",
+                NAMES[self._kind],
+                describe(bluetooth.async_discovered_service_info(self.hass, False)),
+            )
             return None
 
     async def async_step_finish(
@@ -290,11 +299,13 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
         """Save what the device has accepted."""
         assert self._mac
         data = {CONF_KEY: self._text, CONF_MODEL: int(self._kind)}
-        # The card of this device is of no use any more.
+        # The card of this device is of no use any more. If somebody has opened one,
+        # it may be for another device of this model.
         for flow in self._async_in_progress(
             match_context={"unique_id": _card(self._kind)}
         ):
-            self.hass.config_entries.flow.async_abort(flow["flow_id"])
+            if _unopened(flow):
+                self.hass.config_entries.flow.async_abort(flow["flow_id"])
         if entry := self._entry():
             return self.async_update_reload_and_abort(entry, data=data)
         if entry := await self.async_set_unique_id(self._mac, raise_on_progress=False):
@@ -311,11 +322,11 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def _entry(self) -> ConfigEntry | None:
         """Return the device that gets a new key. None: it is a new one."""
-        if self.source == SOURCE_REAUTH:
-            return self._get_reauth_entry()
-        if self.source == SOURCE_RECONFIGURE:
-            return self._get_reconfigure_entry()
-        return None
+        if self.source not in (SOURCE_REAUTH, SOURCE_RECONFIGURE):
+            return None
+        if entry := self.hass.config_entries.async_get_entry(self.context["entry_id"]):
+            return entry
+        raise AbortFlow("entry_removed")
 
     def _placeholders(self) -> dict[str, str]:
         entry = self._entry()
@@ -327,3 +338,11 @@ class WithingsConfigFlow(ConfigFlow, domain=DOMAIN):
 
 def _card(kind: Kind) -> str:
     return f"model_{kind.value}"
+
+
+def _unopened(flow: ConfigFlowResult) -> bool:
+    """Tell whether this is a card that nobody has opened so far."""
+    context = flow["context"]
+    return context["source"] == SOURCE_BLUETOOTH and not context.get(
+        "dismiss_protected"
+    )

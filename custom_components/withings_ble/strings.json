@@ -15,7 +15,7 @@
           "key": "Key"
         },
         "data_description": {
-          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. Treat it like a password."
+          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. If the device has two keys, enter both with a colon between them. Treat it like a password."
         }
       },
       "reauth_confirm": {
@@ -25,7 +25,7 @@
           "key": "Key"
         },
         "data_description": {
-          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. Treat it like a password."
+          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. If the device has two keys, enter both with a colon between them. Treat it like a password."
         }
       },
       "reconfigure": {
@@ -35,7 +35,7 @@
           "key": "Key"
         },
         "data_description": {
-          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. Treat it like a password."
+          "key": "32 characters. Enter it exactly as you found it: capital and small letters matter. If the device has two keys, enter both with a colon between them. Treat it like a password."
         }
       },
       "wait_watch": {
@@ -52,20 +52,23 @@
       "checking_cuff": "Take a reading now, and leave the cuff where it is until this page changes. Home Assistant waits for up to 3 minutes."
     },
     "error": {
-      "invalid_key": "A key has 32 characters and no spaces.",
-      "wrong_key": "A device of this kind was heard, but this is not its key. Check the key. If the device was removed from the Withings app and added again, it has a new one.",
+      "invalid_key": "A key has 32 characters and no spaces. If there are two, put a colon between them.",
+      "wrong_key": "The device has another key. Check what you entered. If the device was removed from the Withings app and added again, it has a new key.",
+      "no_match": "Home Assistant heard a device of this kind, but none with this key. Check what you entered. If the device was removed from the Withings app and added again, it has a new key. If the other device is somebody else's, bring yours closer and try again.",
       "other_device": "Another device answered. Enter the key of {name}.",
       "not_heard": "Home Assistant did not hear the device. Bring it closer to a Bluetooth adapter or proxy, turn Bluetooth off on the phone, and try again.",
       "not_reached": "Home Assistant heard the device, but could not talk to it. Bring it closer, turn Bluetooth off on the phone, and try again.",
       "needs_pairing": "The device only talks to a phone that is paired with it. Update it in the Withings app, and try again.",
-      "setup_mode": "The device is waiting to be set up. Set it up in the Withings app first. With a cuff, take a reading instead of pressing its button."
+      "setup_mode": "The device is waiting to be set up. Set it up in the Withings app first. With a cuff, take a reading instead of pressing its button.",
+      "unknown": "Something went wrong in Home Assistant. Its log says what. Try again, and please report it if it happens again."
     },
     "create_entry": {
-      "default": "The key works. From now on, Home Assistant reads a watch about once an hour, and a cuff when it wakes up for a reading."
+      "default": "The key works. From now on, Home Assistant reads a watch about once an hour, and a cuff after a reading, as long as it can be heard."
     },
     "abort": {
       "already_configured": "This device is already set up. If you entered a new key, Home Assistant uses it from now on.",
       "already_in_progress": "This device is already being set up.",
+      "entry_removed": "This device was removed from Home Assistant in the meantime.",
       "no_bluetooth": "Home Assistant has no Bluetooth adapter or proxy that can connect to devices. An ESPHome proxy needs `active: true`.",
       "not_supported": "This integration does not read this device.",
       "reauth_successful": "The new key works.",
@@ -154,6 +157,9 @@
     }
   },
   "exceptions": {
+    "cut_off": {
+      "message": "Reading {name} was interrupted. Try again."
+    },
     "needs_pairing": {
       "message": "{name} only talks to a phone that is paired with it."
     },
@@ -172,6 +178,9 @@
     "setup_mode": {
       "message": "{name} is waiting to be set up in the Withings app."
     },
+    "unknown": {
+      "message": "Something went wrong while Home Assistant was reading {name}. Its log says what."
+    },
     "wrong_key": {
       "message": "{name} does not accept its key any more."
     }
@@ -183,11 +192,15 @@
     },
     "new_key": {
       "title": "{name} may have a new key",
-      "description": "Home Assistant hears a watch of the same model with another key, and has not read {name} for a day.\n\nIf you removed the watch from the Withings app and added it again, it has a new key. Open the integration and choose **Reconfigure** in the menu of {name}.\n\nIf the other watch belongs to somebody else, ignore this message."
+      "description": "Home Assistant hears a watch of the same model with another key, and has not read {name} for a day.\n\nIf you removed the watch from the Withings app and added it again, it has a new key. Open the integration, then the three-dot menu in the upper of the two rows of {name}, and choose **Reconfigure**.\n\nIf the other watch belongs to somebody else, ignore this message."
     },
     "not_read": {
       "title": "{name} was not read for 3 days",
-      "description": "Keep the watch near a Bluetooth adapter or proxy for some minutes, and turn Bluetooth off on the phone for that time. Then press **Read now** on the page of the device.\n\nIf you removed the watch from the Withings app and added it again, it has a new key. Open the integration and choose **Reconfigure** in the menu of {name}."
+      "description": "Keep the watch near a Bluetooth adapter or proxy for some minutes, and turn Bluetooth off on the phone for that time. Then press **Read now** on the page of the device.\n\nIf you removed the watch from the Withings app and added it again, it has a new key. Open the integration, then the three-dot menu in the upper of the two rows of {name}, and choose **Reconfigure**."
+    },
+    "nothing_new": {
+      "title": "{name} has had nothing new for 3 days",
+      "description": "Home Assistant reads the watch, but the watch has no new measurements.\n\nIf you did not wear it, there is nothing to do.\n\nIf you did, its clock may be wrong, for example because its battery was empty. Open the Withings app with the watch close to the phone and let it sync: the app sets the clock. This message goes away when Home Assistant reads something new."
     }
   }
 }

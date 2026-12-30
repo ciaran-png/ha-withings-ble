@@ -18,7 +18,10 @@ from homeassistant.components.recorder.models import (
     StatisticMeanType,
     StatisticMetaData,
 )
-from homeassistant.components.recorder.statistics import async_add_external_statistics
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    async_list_statistic_ids,
+)
 from homeassistant.const import (
     UnitOfEnergy,
     UnitOfLength,
@@ -59,6 +62,22 @@ class _Series(NamedTuple):
     # Of what they are, and whose
     of: str = ""
     person: str | None = None
+
+
+async def async_count_people(hass: HomeAssistant, device: str) -> int:
+    """Return how many people have statistics of a cuff.
+
+    They stay when it is removed. If it is added again, nobody can tell who was
+    who, so new people must not go on with the statistics of others.
+    """
+    if RECORDER_DOMAIN not in hass.config.components:
+        return 0
+    front = f"{DOMAIN}:{device}_systolic_blood_pressure_"
+    people = [
+        each["statistic_id"].removeprefix(front)
+        for each in await async_list_statistic_ids(hass)
+    ]
+    return max((int(person) for person in people if person.isdecimal()), default=0)
 
 
 @callback

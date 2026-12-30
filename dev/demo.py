@@ -254,7 +254,7 @@ async def run(folder: Path, port: int) -> int:
     """Run Home Assistant until somebody stops it."""
     zone = dt_util.get_time_zone(time_zone()) or dt_util.UTC
     now = time.time()
-    watch = SimulatedWatch(records=believable_watch(now, DAYS, zone))
+    watch = SimulatedWatch(records=believable_watch(now, DAYS, zone, seed=34))
     cuff = SimulatedCuff(readings=believable_cuff(now, DAYS, zone), battery=81)
     second = SimulatedWatch(
         mac="02:00:00:00:00:03",

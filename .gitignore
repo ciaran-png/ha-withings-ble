@@ -32,3 +32,5 @@ captures/
 *.pcap*
 *.pklg
 *.btsnoop
+# Home Assistant puts its example blueprints here when the tests run
+tests/testing_config/

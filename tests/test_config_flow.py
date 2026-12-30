@@ -1,11 +1,15 @@
 """Setting up a watch or a cuff, by its card or by hand, and giving it a new key."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
+import logging
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+from custom_components.withings_ble.beacon import SERVICE_DATA_UUID
 from custom_components.withings_ble.const import DOMAIN, KEY_URL
 from custom_components.withings_ble.coordinator import storage
 from homeassistant.config_entries import (
@@ -14,9 +18,18 @@ from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
     SOURCE_USER,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.data_entry_flow import EVENT_DATA_ENTRY_FLOW_PROGRESSED
+from homeassistant.util import dt as dt_util
 
-from .helpers import HOUR, MINUTE, Clock, MockConfigEntry
+from .helpers import (
+    HOUR,
+    MINUTE,
+    Clock,
+    MockConfigEntry,
+    async_fire_time_changed,
+    example,
+)
 from .simulated_devices import (
     KEY,
     MAKER,
@@ -88,14 +101,31 @@ async def begin_again(
     return flow
 
 
+async def check(hass: HomeAssistant, flow: Result, **answers: Any) -> Result:
+    """Fill in a form, and look at the window while the key is being checked."""
+    window: Any = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], answers
+    )
+    assert (window["type"], window["step_id"]) == ("progress", "checking")
+    return window
+
+
 async def answer(hass: HomeAssistant, flow: Result, **answers: Any) -> Result:
     """Fill in a form. If something is going on after that, wait for its end."""
     configure = hass.config_entries.flow.async_configure
+    news = asyncio.Event()
+    stop = hass.bus.async_listen(
+        EVENT_DATA_ENTRY_FLOW_PROGRESSED,
+        callback(lambda _: news.set()),
+        callback(lambda data: data["flow_id"] == flow["flow_id"]),
+    )
     result: Any = await configure(flow["flow_id"], answers)
     while result["type"] == "progress":
-        await hass.async_block_till_done()
-        # As the browser does when it hears that there is news.
+        # As the browser does.
+        await news.wait()
+        news.clear()
         result = await configure(flow["flow_id"])
+    stop()
     return result
 
 
@@ -178,6 +208,7 @@ async def test_a_cuff(
     assert cuff.visits == 1
 
 
+@pytest.mark.usefixtures("impatient")
 async def test_a_cuff_that_was_heard_before(
     hass: HomeAssistant, adapter: SimulatedAdapter, cuff: SimulatedCuff, clock: Clock
 ) -> None:
@@ -199,7 +230,10 @@ async def test_without_bluetooth(
     assert (flow["type"], flow["reason"]) == ("abort", "no_bluetooth")
 
 
-@pytest.mark.parametrize("wrong", [KEY[1:], KEY + "0", "with a space", "é" * 32, " "])
+@pytest.mark.parametrize(
+    "wrong",
+    [KEY[1:], KEY + "0", "with a space", "é" * 32, " ", f"{KEY}:", f"{KEY} {KEY}"],
+)
 async def test_what_is_not_a_key(
     hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch, wrong: str
 ) -> None:
@@ -214,16 +248,36 @@ async def test_what_is_not_a_key(
     assert done["type"] == "create_entry"
 
 
+@pytest.mark.usefixtures("impatient")
 async def test_the_key_of_another_watch(
     hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch
 ) -> None:
     adapter.hear(watch)
     form = await answer(hass, await open_card(hass), key=OTHER_KEY)
-    assert (form["step_id"], form["errors"]) == ("key", {"key": "wrong_key"})
+    assert (form["step_id"], form["errors"]) == ("key", {"key": "no_match"})
     # The watch does not even notice.
     assert watch.visits == 0
     done = await answer(hass, form, key=KEY)
     assert done["type"] == "create_entry"
+
+
+@pytest.mark.usefixtures("impatient")
+async def test_somebody_elses_watch_is_heard_first(
+    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch
+) -> None:
+    """That says nothing about the key. The right watch may come minutes later."""
+    adapter.hear(second_watch())
+    form = await open_card(hass)
+
+    def later() -> None:
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=170))
+        hass.loop.call_soon(adapter.hear, watch)
+
+    hass.loop.call_later(0.05, later)
+    with patch("custom_components.withings_ble.config_flow.PATIENCE", 180):
+        done = await answer(hass, form, key=KEY)
+    assert done["type"] == "create_entry"
+    assert done["result"].unique_id == watch.mac
 
 
 async def test_a_key_that_the_watch_refuses(
@@ -238,16 +292,26 @@ async def test_a_key_that_the_watch_refuses(
     assert done["type"] == "create_entry"
 
 
+@pytest.mark.parametrize("between", [":", ": ", " : "])
 async def test_two_keys(
-    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch
+    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch, between: str
 ) -> None:
     watch.key = OTHER_KEY
     packet = SimulatedWatch(key=KEY).packet()
     with patch.object(watch, "packet", lambda: packet):
         adapter.hear(watch)
-        done = await answer(hass, await open_card(hass), key=f"{OTHER_KEY}:{KEY}")
+        two = OTHER_KEY + between + KEY
+        done = await answer(hass, await open_card(hass), key=two)
     assert done["type"] == "create_entry"
     assert done["result"].data["key"] == f"{OTHER_KEY}:{KEY}"
+
+
+async def test_the_same_key_twice(
+    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch
+) -> None:
+    adapter.hear(watch)
+    done = await answer(hass, await open_card(hass), key=f"{KEY}:{KEY}")
+    assert done["result"].data["key"] == KEY
 
 
 async def test_a_device_that_only_pretends(
@@ -259,6 +323,7 @@ async def test_a_device_that_only_pretends(
     assert (form["step_id"], form["errors"]) == ("key", {"key": "wrong_key"})
 
 
+@pytest.mark.usefixtures("impatient")
 async def test_a_watch_that_is_not_heard(
     hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch
 ) -> None:
@@ -269,6 +334,7 @@ async def test_a_watch_that_is_not_heard(
     assert done["type"] == "create_entry"
 
 
+@pytest.mark.usefixtures("impatient")
 @pytest.mark.parametrize(
     ("more", "error"),
     [
@@ -288,6 +354,112 @@ async def test_what_goes_wrong_at_the_first_visit(
     form = await answer(hass, await open_card(hass), key=KEY)
     assert (form["step_id"], form["errors"]) == ("wait_watch", {"base": error})
     assert not hass.config_entries.async_entries(DOMAIN)
+
+
+async def test_something_that_nobody_has_thought_of(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The window says so instead of waiting without an end, and the log has more."""
+    adapter.hear(watch)
+    form = await open_card(hass)
+    for where in ("visit._read_watch", "config_flow.async_visit"):
+        with patch(f"custom_components.withings_ble.{where}", side_effect=IndexError):
+            after = await answer(hass, form, key=KEY)
+            if after["type"] == "create_entry":
+                # The key is right. The rest is up to the next visit.
+                await settle(hass)
+                await hass.config_entries.async_remove(after["result"].entry_id)
+                form = await begin(hass, "watch")
+            else:
+                assert after["step_id"] == "wait_watch"
+                assert after["errors"] == {"base": "unknown"}
+                form = after
+        errors = [each for each in caplog.records if each.levelno == logging.ERROR]
+        assert [each.name for each in errors] == [
+            f"custom_components.withings_ble.{where.partition('.')[0]}"
+        ]
+        assert errors[0].exc_info
+        caplog.clear()
+    done = await answer(hass, form)
+    assert done["type"] == "create_entry"
+
+
+async def test_a_clock_that_starts_in_1970(
+    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch, clock: Clock
+) -> None:
+    """A small computer has no clock until it is connected to the internet."""
+    clock.forward(1000 - clock.time())
+    adapter.hear(watch)
+    done = await answer(hass, await open_card(hass), key=KEY)
+    assert done["type"] == "create_entry"
+    assert {start for _, start in watch.asked_from} == {0}
+    await settle(hass)
+
+
+@pytest.mark.usefixtures("impatient")
+async def test_a_setup_that_fails_leaves_a_trace(
+    hass: HomeAssistant,
+    adapter: SimulatedAdapter,
+    watch: SimulatedWatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Before a device is set up, the log is all that there is for a report."""
+    for name, level in example(1)["data"].items():
+        caplog.set_level(level.upper(), name)
+
+    def lines() -> list[str]:
+        found = [
+            each.getMessage()
+            for each in caplog.records
+            if each.name.startswith("custom_components.withings_ble")
+        ]
+        caplog.clear()
+        for secret in (watch.mac, watch.address, KEY, OTHER_KEY, "02:00", "Bedroom"):
+            assert secret not in " ".join(found)
+        return found
+
+    form = await answer(hass, await begin(hass, "watch"), key=KEY)
+    assert lines() == ["Heard no ScanWatch 2 with this key. In the air: []"]
+    # Another model, and one that has no service data
+    adapter.hear_packet(
+        "42:00:00:00:00:07", service_data={SERVICE_DATA_UUID: b"\x10\x5d\x11\1"}
+    )
+    adapter.hear_packet("42:00:00:00:00:08", manufacturer_data={MAKER: b"\1"})
+    other = second_watch()
+    for _ in range(2):
+        adapter.hear(other)
+    waiting = SimulatedWatch(address="42:00:00:00:00:06", set_up=False)
+    adapter.hear(waiting)
+    await settle(hass)
+    assert sorted(lines()) == [
+        "Not supported: ['105d, -60 dBm']",
+        "Not supported: ['no service data, -60 dBm']",
+    ]
+    form = await answer(hass, form)
+    assert (form["step_id"], form["errors"]) == ("wait_watch", {"base": "setup_mode"})
+    heard = lines()
+    assert sorted(heard[:2]) == [
+        "Heard a ScanWatch 2: no_match",
+        "Heard a ScanWatch 2: setup_mode",
+    ]
+    assert heard[2].startswith("Heard no ScanWatch 2 with this key. In the air: ")
+    for each in ("105e", "105d", "no service data"):
+        assert f"'{each}, -60 dBm'" in heard[2]
+    watch.unreachable = True
+    adapter.hear(watch)
+    form = await answer(hass, form)
+    assert form["errors"] == {"base": "not_reached"}
+    assert lines()[-2:] == [
+        "Heard a ScanWatch 2: it has this key",
+        (
+            "Visited a ScanWatch 2. Key accepted: False, complete: False, not read: {},"
+            " error: NotReachedError('BleakConnectionError')"
+        ),
+    ]
 
 
 async def test_a_device_in_setup_mode_that_looks_ready(
@@ -435,6 +607,24 @@ async def test_two_watches(
     assert first.runtime_data.visits == 0
 
 
+async def test_two_windows_for_two_watches(
+    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch, clock: Clock
+) -> None:
+    """The key of one is being checked, and the other one is added meanwhile."""
+    adapter.hear(watch)
+    card = await open_card(hass)
+    # It is out of range for a while.
+    clock.forward(3 * MINUTE)
+    await check(hass, card, key=KEY)
+    second = second_watch()
+    adapter.hear(second)
+    done = await answer(hass, await begin(hass, "watch"), key=OTHER_KEY)
+    assert done["result"].unique_id == second.mac
+    adapter.hear(watch)
+    done = await answer(hass, card)
+    assert (done["type"], done["result"].unique_id) == ("create_entry", watch.mac)
+
+
 async def test_a_removed_device_is_offered_again(
     hass: HomeAssistant,
     adapter: SimulatedAdapter,
@@ -558,6 +748,7 @@ async def test_a_new_key(
     assert hass.config_entries.async_entries(DOMAIN) == [entry]
 
 
+@pytest.mark.usefixtures("impatient")
 async def test_the_wrong_key_for_a_watch_that_has_the_right_one(
     hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch, set_up: SetUp
 ) -> None:
@@ -565,7 +756,7 @@ async def test_the_wrong_key_for_a_watch_that_has_the_right_one(
     adapter.hear(watch)
     await settle(hass)
     form = await answer(hass, await begin_again(hass, entry), key=OTHER_KEY)
-    assert (form["step_id"], form["errors"]) == ("reconfigure", {"key": "wrong_key"})
+    assert (form["step_id"], form["errors"]) == ("reconfigure", {"key": "no_match"})
     assert entry.data["key"] == KEY
 
 
@@ -613,10 +804,28 @@ async def test_the_setup_has_the_device_for_itself(
     assert result["type"] == "progress"
     adapter.hear(watch)
     assert watch.visits == 0
-    # Somebody closes the window.
-    hass.config_entries.flow.async_abort(form["flow_id"])
+    # There is a second window, and somebody closes them one after the other.
+    second = await begin_again(hass, entry)
+    await check(hass, second, key=OTHER_KEY)
+    for window, visits in ((form, 0), (second, 1)):
+        hass.config_entries.flow.async_abort(window["flow_id"])
+        await asyncio.sleep(0.01)
+        adapter.hear(watch)
+        await asyncio.sleep(0.01)
+        assert watch.visits == visits
     await settle(hass)
-    adapter.hear(watch)
-    await settle(hass)
-    assert watch.visits == 1
     assert entry.data["key"] == KEY
+
+
+async def test_a_device_that_is_removed_during_the_check(
+    hass: HomeAssistant, adapter: SimulatedAdapter, watch: SimulatedWatch, set_up: SetUp
+) -> None:
+    entry = await set_up(watch)
+    form = await check(hass, await begin_again(hass, entry), key=OTHER_KEY)
+    await hass.config_entries.async_remove(entry.entry_id)
+    watch.key = OTHER_KEY
+    adapter.hear(watch)
+    done = await answer(hass, form)
+    assert (done["type"], done["reason"]) == ("abort", "entry_removed")
+    await settle(hass)
+    assert not hass.config_entries.async_entries(DOMAIN)
