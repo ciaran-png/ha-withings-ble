@@ -60,7 +60,8 @@ class Clock:
         """Start at ten in the morning, today or yesterday."""
         now = datetime.now(ZONE) - timedelta(hours=10)
         self._time = now.replace(hour=10, minute=0, second=0, microsecond=0).timestamp()
-        self._monotonic = time.monotonic()
+        # With whole seconds, sums are exact.
+        self._monotonic = float(int(time.monotonic()))
 
     def time(self) -> float:
         """Return the seconds since 1970."""
