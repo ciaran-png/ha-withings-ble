@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2, 2026-12-31
+
+- When Home Assistant cannot write to its storage folder, a device can still be set up, reloaded, disabled and removed without a restart. Home Assistant 2027.1 raises this error; earlier releases only log it.
+- The tests also pass on the beta of Home Assistant 2027.1. It has still not been tried with a real watch or cuff.
+
 ## 0.1.1, 2026-12-30
 
 It has not been tried with a real watch or cuff yet, either.

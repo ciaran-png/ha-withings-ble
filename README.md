@@ -26,7 +26,7 @@ over Bluetooth at home. You can have both.
 
 ## How well is it tested?
 
-**Version 0.1.1 has not been tried with a real watch or cuff yet.** It is built
+**Version 0.1.2 has not been tried with a real watch or cuff yet.** It is built
 on what other projects found out about these devices, see [Credits](#credits).
 The tests run it against a simulated watch and a simulated cuff, on Home
 Assistant 2026.10.4 and 2026.12.3.

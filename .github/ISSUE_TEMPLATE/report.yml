@@ -69,7 +69,7 @@ body:
     attributes:
       label: Versions
       description: Home Assistant and this integration. For an ESPHome proxy, also ESPHome and the kind of board.
-      placeholder: "Home Assistant 2026.12.3, Withings BLE 0.1.1, ESPHome 2026.12.0 on an ESP32"
+      placeholder: "Home Assistant 2026.12.3, Withings BLE 0.1.2, ESPHome 2026.12.0 on an ESP32"
     validations:
       required: true
   - type: textarea
